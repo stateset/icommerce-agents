@@ -349,6 +349,59 @@ class HostContext:
             last_error=None,
         )
 
+    async def recover_stranded_card_payments(self, store_id: str, *, correlation_id: str) -> None:
+        """Settle card payments whose commit the host did not live to finish.
+
+        A payment still ``committing`` long after a commit could take was abandoned
+        between claiming it and recording the outcome. Whether its order exists is
+        read from the cart: a completed cart was committed, and the kernel replays
+        that commit's receipt for the same idempotency key, so the payment is marked
+        ``completed`` against the order it already has. Otherwise no order was placed
+        and the payment is parked for the operator to retry or refund. Either way the
+        money stops being invisible.
+        """
+        for payment_id in await self.card_payments.stranded(store_id):
+            try:
+                payment = await self.card_payments.get(payment_id)
+                cart_id = payment["cart_id"]
+
+                def read_cart(c: Any, cart_id: str = cart_id) -> Any:
+                    return c.carts.get(cart_id)
+
+                cart = await self.store.call(read_cart)
+                if cart is None or str(cart.status).lower() != "completed":
+                    await self._park_card_payment(
+                        payment_id, "the host stopped before the order was placed"
+                    )
+                    continue
+                receipt = await self.kernel.execute(
+                    "checkout.commit",
+                    {"cart_id": cart_id},
+                    idempotency_key=f"checkout-{cart_id}",
+                    correlation_id=correlation_id,
+                )
+                order_number = (receipt.result or {}).get("order_number")
+                if not receipt.ok or not order_number:
+                    await self._park_card_payment(
+                        payment_id,
+                        "the cart was checked out but its order could not be confirmed: "
+                        f"{receipt.error_message or receipt.status}",
+                    )
+                    continue
+                await self.card_payments.transition(
+                    payment_id,
+                    {"committing"},
+                    "completed",
+                    order_number=order_number,
+                    checkout_receipt_json=json.dumps(
+                        receipt.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+                    ),
+                    last_error=None,
+                )
+                logger.warning("card payment %s recovered as completed", payment_id)
+            except PaymentConflict:
+                continue  # another request settled it first
+
     async def _park_card_payment(self, payment_id: str, reason: Any) -> dict[str, Any]:
         if isinstance(reason, dict):
             reason = reason.get("error_message") or reason.get("error_code") or reason

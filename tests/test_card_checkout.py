@@ -12,6 +12,7 @@ import hmac
 import json
 import sqlite3
 import time
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from urllib.parse import parse_qs
 
@@ -638,3 +639,76 @@ def test_card_payment_outcomes_are_counted(engine_db):
 
     assert 'icommerce_card_payments_total{action="start",outcome="pending"} 1' in rendered
     assert 'icommerce_card_payments_total{action="webhook",outcome="completed"} 1' in rendered
+
+
+# -- A commit the host did not live to finish ------------------------------------------
+
+
+def _age(client, payment_id: str, seconds: int) -> None:
+    """Make the payment's last change look ``seconds`` old."""
+    stamp = (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+    asyncio.run(
+        client.app.state.context.store.write_sql(
+            "UPDATE icommerce_card_payments SET updated_at = ? WHERE payment_id = ?",
+            (stamp, payment_id),
+        )
+    )
+
+
+def _stranded_after_the_order(engine_db):
+    """The order is placed, then the host dies before the payment is marked completed."""
+    client, provider, headers, _, payment = _started(engine_db)
+    payments = client.app.state.context.card_payments
+    real = payments.transition
+
+    async def dies_before_completing(payment_id, expected, state, **fields):
+        if state == "completed":
+            raise RuntimeError("host died")
+        return await real(payment_id, expected, state, **fields)
+
+    payments.transition = dies_before_completing
+    with pytest.raises(RuntimeError, match="host died"):
+        _deliver(client, _paid_event(_row(client, payment["payment_id"]), provider))
+    payments.transition = real
+    assert _status(client, headers, payment["payment_id"])["state"] == "committing"
+    assert _orders(client) == 1
+    return client, headers, payment
+
+
+def test_a_commit_that_placed_its_order_is_finished_when_the_operator_looks(engine_db):
+    client, headers, payment = _stranded_after_the_order(engine_db)
+    _age(client, payment["payment_id"], 600)
+
+    listed = client.get("/merchant/card-payments", headers=_operator(client))
+
+    assert listed.status_code == 200, listed.text
+    status = _status(client, headers, payment["payment_id"])
+    assert status["state"] == "completed"
+    assert status["order_number"]
+    assert _orders(client) == 1, "the order is found, not placed again"
+
+
+def test_a_commit_that_never_placed_an_order_is_parked_for_the_operator(engine_db):
+    client, _, headers, _, payment = _started(engine_db)
+    ledger = client.app.state.context.card_payments.ledger
+    ledger.transition(payment["payment_id"], {"pending"}, "paid")
+    ledger.transition(payment["payment_id"], {"paid"}, "committing")
+    _age(client, payment["payment_id"], 600)
+
+    client.get("/merchant/card-payments", headers=_operator(client))
+
+    assert _status(client, headers, payment["payment_id"])["state"] == "paid_unfulfilled"
+    assert _orders(client) == 0
+    retried = client.post(
+        f"/merchant/card-payments/{payment['payment_id']}/retry", headers=_operator(client)
+    )
+    assert retried.json()["state"] == "completed"
+    assert _orders(client) == 1
+
+
+def test_a_commit_still_in_progress_is_left_alone(engine_db):
+    client, headers, payment = _stranded_after_the_order(engine_db)
+
+    client.get("/merchant/card-payments", headers=_operator(client))
+
+    assert _status(client, headers, payment["payment_id"])["state"] == "committing"

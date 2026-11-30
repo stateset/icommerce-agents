@@ -150,11 +150,16 @@ def build_router(ctx: HostContext) -> APIRouter:
 
     @router.get("/merchant/card-payments")
     async def card_payment_queue(
+        http_request: Request,
         x_session_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        """Card payments that moved money: completed, parked, or refunded."""
+        """Card payments that moved money: completed, parked, or refunded. Looking at
+        the queue also settles any payment whose commit the host did not finish."""
         _require_enabled()
         session = ctx.bound_merchant_context(x_session_id)
+        await ctx.recover_stranded_card_payments(
+            session.merchant_id, correlation_id=http_request.state.request_id
+        )
         rows = await payments.list_for_operator(session.merchant_id)
         return {"payments": [public_card_payment(row) for row in rows]}
 

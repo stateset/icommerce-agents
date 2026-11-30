@@ -50,6 +50,8 @@ _NOT_TWO_DECIMAL = frozenset(
     "bif clp djf gnf jpy kmf krw mga pyg rwf ugx vnd vuv xaf xof xpf bhd jod kwd omr tnd".split()
 )
 # A payment in one of these states still has a claim on its cart.
+# A commit takes well under a second; one still "committing" after this was abandoned.
+COMMIT_STALE_SECONDS = 120
 _IN_FLIGHT = ("paid", "committing", "paid_unfulfilled", "refunding")
 _OPERATOR_VISIBLE = ("paid", "committing", "completed", "paid_unfulfilled", "refunding", "refunded")
 
@@ -383,6 +385,21 @@ class CardLedger:
         finally:
             connection.close()
 
+    def stranded(self, store_id: str, older_than_seconds: int) -> list[str]:
+        """Payments left in ``committing`` for longer than a commit can take: the host
+        that claimed them stopped before it could say how the commit ended."""
+        cutoff = _iso(_utcnow() - timedelta(seconds=older_than_seconds))
+        connection = self.store._control_connection()
+        try:
+            rows = connection.execute(
+                "SELECT payment_id FROM icommerce_card_payments "
+                "WHERE store_id = ? AND state = 'committing' AND updated_at < ?",
+                (store_id, cutoff),
+            ).fetchall()
+            return [str(row[0]) for row in rows]
+        finally:
+            connection.close()
+
     def list_for_store(self, store_id: str, limit: int = 100) -> list[dict[str, Any]]:
         connection = self.store._control_connection()
         try:
@@ -487,6 +504,9 @@ class CardPayments:
         return await self.store.call(
             lambda _: self.ledger.transition(payment_id, expected, state, **fields)
         )
+
+    async def stranded(self, store_id: str) -> list[str]:
+        return await self.store.call(lambda _: self.ledger.stranded(store_id, COMMIT_STALE_SECONDS))
 
     async def list_for_operator(self, store_id: str) -> list[dict[str, Any]]:
         return await self.store.call(lambda _: self.ledger.list_for_store(store_id))

@@ -47,6 +47,9 @@ the authoritative commit-level record; notable operator-visible changes are list
   wrong amount) is parked as `paid_unfulfilled` for the operator to refund or retry from
   the merchant portal. Tested against a fake provider; not yet run against Stripe. See
   `docs/card-checkout.md`.
+- A card payment whose commit the host did not finish is settled when the operator
+  opens the card payment queue: marked completed against the order it already has, or
+  parked to retry or refund if no order was placed.
 - Control schema version 3 adds the card payment ledger. It is a forward-only
   migration; a v0.14.0 host refuses a database that has it.
 

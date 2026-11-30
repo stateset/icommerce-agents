@@ -110,9 +110,12 @@ refunds and retries.
 - **Completed orders are not refunded here.** This rail refunds only money with no order
   behind it. Refunding a placed order is a returns decision; do it in Stripe and record
   it in your own process.
-- **A payment left in `committing`** by a process that died mid-commit is not recovered
-  automatically. The commit is idempotent per cart, so check whether the order exists,
-  then refund or correct the record by hand.
+- **A payment left in `committing`** by a host that stopped mid-commit is settled the
+  next time the operator opens the card payment queue, once it is two minutes old. If
+  the cart was checked out, the payment is marked `completed` against the order it
+  already has (the commit is idempotent per cart, so nothing is placed twice);
+  otherwise it is parked as `paid_unfulfilled` to retry or refund. Nothing does this on
+  a timer, so it waits until someone looks.
 - **The hold is 30 minutes by default and Stripe's page lasts 31.** A shopper who pays
   in the last minute can lose the stock to someone else; that payment is parked, not
   oversold.
