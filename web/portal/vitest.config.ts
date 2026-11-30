@@ -5,5 +5,5 @@ export default defineConfig({
     environment: "jsdom",
     include: ["app/**/*.test.tsx"],
   },
-  esbuild: { jsx: "automatic" },
+  oxc: { jsx: { runtime: "automatic" } },
 });
