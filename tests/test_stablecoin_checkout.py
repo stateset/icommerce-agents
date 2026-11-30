@@ -595,8 +595,11 @@ def _settle_after_the_stock_was_taken(engine_db, tmp_path, refund_provider=None)
     headers, quote, _ = _cart_and_quote(client)
     with sqlite3.connect(tmp_path / "store.db") as connection:
         orders_before = connection.execute("SELECT count(*) FROM orders").fetchone()[0]
-    # Everything left in stock is taken by someone else while the shopper is signing.
-    # The shopper's own cart holds one, so what is left to take is everything available.
+    # The shopper takes so long to sign that the cart's hold on its stock lapses, and
+    # everything in stock is then bought by someone else.
+    context = client.app.state.context
+    cart_id = context.storefront.session_cart_id(headers["X-Session-Id"])
+    asyncio.run(context.storefront.release_cart_holds(cart_id))
     other = {"X-Session-Id": client.post("/shopping/session").json()["session_id"]}
     added = client.post(
         "/shopping/cart/add",
@@ -816,3 +819,26 @@ def test_an_unknown_settlement_cannot_be_closed_as_unfulfilled_without_a_transac
     )
 
     assert closed.status_code == 422
+
+
+def test_a_quoted_cart_keeps_its_stock_while_the_shopper_signs(engine_db):
+    """The hold is what makes a parked payment the exception: while it lasts, nobody
+    else can buy the units a shopper has been quoted for."""
+    facilitator = FakeFacilitator()
+    client = _client(engine_db, facilitator)
+    headers, quote, _ = _cart_and_quote(client)
+    other = {"X-Session-Id": client.post("/shopping/session").json()["session_id"]}
+    added = client.post(
+        "/shopping/cart/add", headers=other, json={"product_id": "TENT-RIDGE-GRN", "quantity": 24}
+    )
+    assert added.status_code == 200
+    assert client.post("/shopping/checkout", headers=other).status_code == 409
+
+    settled = client.post(
+        f"/shopping/checkout/stablecoin/{quote['paymentId']}",
+        headers={**headers, "PAYMENT-SIGNATURE": _signature(quote)},
+        json={"quote_digest": quote["quoteDigest"]},
+    )
+
+    assert settled.status_code == 200, settled.text
+    assert settled.json()["state"] == "completed"

@@ -85,6 +85,7 @@ export ICOMMERCE_METRICS_TOKEN=replace-with-32-plus-byte-monitoring-secret
 export ICOMMERCE_RATE_LIMIT_PER_MINUTE=120
 # Earliest an operator may declare an abandoned applying claim; default 900 seconds.
 export ICOMMERCE_STALE_APPLY_SECONDS=900
+export ICOMMERCE_CART_HOLD_SECONDS=1800
 ```
 
 `ICOMMERCE_ENVIRONMENT=production` is a fail-closed startup contract. The host refuses

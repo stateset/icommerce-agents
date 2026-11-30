@@ -9,9 +9,10 @@ resolvable, and it keeps provenance ids stable across turns for upstream's cart 
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -150,6 +151,8 @@ class EngineStorefront(StorefrontBackend):
         self.max_quantity_per_item = max_quantity_per_item
         self._cart_ids: dict[str, str] = {}
         self._commit_locks = TurnLocks(store.db_path)
+        # How long a cart keeps the stock in it; 0 turns holds off.
+        self.hold_seconds = max(0, int(os.getenv("ICOMMERCE_CART_HOLD_SECONDS", "1800")))
 
     # -- Catalog ------------------------------------------------------------------
 
@@ -307,8 +310,8 @@ class EngineStorefront(StorefrontBackend):
         The stock check reads the cart and ``checkout.commit`` reads it again, so an
         edit landing between the two would be committed unchecked. Edits arrive from
         the host's routes and from the agent's tools in an MCP process, which is why
-        this is a file lock and not only an in-process one. Checkout takes it inside
-        :meth:`inventory_commit`; edits take it alone, so the order never inverts.
+        this is a file lock and not only an in-process one. Checkout and edits both take
+        it before :meth:`inventory_commit`, so the order never inverts.
         """
         async with self._guarded(f"cart:{cart_id}", "cart", wait_seconds):
             yield
@@ -328,21 +331,111 @@ class EngineStorefront(StorefrontBackend):
             finally:
                 self._commit_locks.release(owner)
 
+    # -- Cart holds ---------------------------------------------------------------
+    #
+    # `inventory.reserve` takes units out of what is available and refuses to take more
+    # than there are, so a cart can hold its stock. Two things the engine leaves to the
+    # caller: a hold past its expiry keeps holding until someone releases it, and
+    # `checkout.commit` allocates the order's units on top of any hold, so a cart's own
+    # hold is released immediately before its commit. Holds are found by reading the
+    # engine's `inventory_reservations` table, which the binding has no list call for.
+
+    def _holds(self, cart_id: str | None = None) -> list[tuple[str, str, int, bool]]:
+        """``(reservation id, sku, quantity, lapsed)`` for pending cart holds."""
+        sql = (
+            "SELECT r.id, i.sku, r.quantity, r.expires_at FROM inventory_reservations r "
+            "JOIN inventory_items i ON i.id = r.item_id "
+            "WHERE r.reference_type = 'cart' AND r.status = 'pending'"
+        )
+        params: tuple[str, ...] = ()
+        if cart_id is not None:
+            sql += " AND r.reference_id = ?"
+            params = (cart_id,)
+        now = datetime.now(UTC)
+        return [
+            (
+                str(row[0]),
+                str(row[1]),
+                int(float(row[2])),
+                row[3] is not None and datetime.fromisoformat(row[3]) <= now,
+            )
+            for row in self.store.readonly_sql().execute(sql, params).fetchall()
+        ]
+
+    def _release_lapsed_holds(self, c: Commerce) -> None:
+        for reservation_id, _, _, lapsed in self._holds():
+            if lapsed:
+                c.inventory.release_reservation(reservation_id)
+
+    def _release_holds(self, c: Commerce, cart_id: str) -> None:
+        for reservation_id, _, _, _ in self._holds(cart_id):
+            c.inventory.release_reservation(reservation_id)
+
+    def _rehold(self, c: Commerce, cart_id: str) -> None:
+        """Replace the cart's holds with one per line, as far as stock allows."""
+        self._release_lapsed_holds(c)
+        self._release_holds(c, cart_id)
+        if not self.hold_seconds:
+            return
+        for item in c.carts.get_items(cart_id):
+            if c.inventory.get_stock(item.sku) is None:
+                continue
+            try:
+                c.inventory.reserve(
+                    item.sku, float(item.quantity), "cart", cart_id, self.hold_seconds
+                )
+            except RuntimeError as error:
+                # Not enough free stock to hold this line. The line stays in the cart
+                # and the stock check at checkout is what refuses it.
+                if "Insufficient stock" not in str(error):
+                    raise
+
+    async def _hold_cart(self, cart_id: str) -> None:
+        """After an edit, under the cart's guard: bring the cart's holds up to date.
+
+        Taken under the inventory guard so a hold cannot claim units between another
+        cart's stock check and its commit. A hold is a courtesy, not a condition of
+        editing a cart, so a busy guard skips it and leaves the edit standing.
+        """
+        try:
+            async with self.inventory_commit():
+                await self.store.write("cart-holds", lambda c: self._rehold(c, cart_id))
+        except InventoryCommitBusy:
+            pass
+
+    async def release_cart_holds(self, cart_id: str) -> None:
+        """Host-only, for checkout, inside both guards: free this cart's own holds so the
+        commit's allocation is not counted on top of them."""
+        await self.store.write("cart-holds", lambda c: self._release_holds(c, cart_id))
+
+    async def restore_cart_holds(self, cart_id: str) -> None:
+        """Host-only, inside both guards: put the holds back after a commit that failed."""
+        await self.store.write("cart-holds", lambda c: self._rehold(c, cart_id))
+
     async def stock_shortfalls(self, cart_id: str) -> list[tuple[str, int, int]]:
         """Host-only, not part of :class:`StorefrontBackend`: ``(sku, quantity in the
-        cart, quantity available)`` for every cart line asking for more than the stock
-        ledger holds. A SKU with no inventory item at all is not tracked by the engine
-        and is left alone -- there is no figure to compare against."""
+        cart, quantity this cart can have)`` for every cart line asking for more than
+        that. What a cart can have is what is free plus what it already holds; holds
+        that have lapsed are released first so they stop counting against anyone. A SKU
+        with no inventory item at all is not tracked by the engine and is left alone --
+        there is no figure to compare against."""
 
         def body(c: Commerce) -> list[tuple[str, int, int]]:
+            self._release_lapsed_holds(c)
+            held: dict[str, int] = {}
+            for _, sku, quantity, _ in self._holds(cart_id):
+                held[sku] = held.get(sku, 0) + quantity
             short = []
             for item in c.carts.get_items(cart_id):
                 stock = c.inventory.get_stock(item.sku)
-                if stock is not None and item.quantity > stock.total_available:
-                    short.append((item.sku, int(item.quantity), int(stock.total_available)))
+                if stock is None:
+                    continue
+                reachable = int(stock.total_available) + held.get(item.sku, 0)
+                if item.quantity > reachable:
+                    short.append((item.sku, int(item.quantity), reachable))
             return short
 
-        return await self.store.call(body)
+        return await self.store.write("cart-holds", body)
 
     def session_cart_id(self, session_id: str) -> str | None:
         """Host-only, not part of :class:`StorefrontBackend`: the id of the cart *this
@@ -404,6 +497,7 @@ class EngineStorefront(StorefrontBackend):
 
         async with self.cart_guard(cart_id):
             await self.store.write(session.session_id, body)
+            await self._hold_cart(cart_id)
         return await self._to_cart(cart_id)
 
     async def update_cart_item(
@@ -421,6 +515,7 @@ class EngineStorefront(StorefrontBackend):
 
         async with self.cart_guard(cart_id):
             await self.store.write(session.session_id, body)
+            await self._hold_cart(cart_id)
         return await self._to_cart(cart_id)
 
     async def remove_from_cart(self, session: ShoppingSessionContext, product_id: str) -> Cart:
@@ -434,6 +529,7 @@ class EngineStorefront(StorefrontBackend):
 
         async with self.cart_guard(cart_id):
             await self.store.write(session.session_id, body)
+            await self._hold_cart(cart_id)
         return await self._to_cart(cart_id)
 
     # -- Customer context ---------------------------------------------------------

@@ -264,6 +264,7 @@ export ICOMMERCE_ALLOWED_ORIGINS=https://shop.example.com,https://merchant.examp
 export ICOMMERCE_SESSION_TTL_SECONDS=28800
 export ICOMMERCE_CHAT_LEASE_SECONDS=900
 export ICOMMERCE_STALE_APPLY_SECONDS=900
+export ICOMMERCE_CART_HOLD_SECONDS=1800
 export ICOMMERCE_METRICS_TOKEN=replace-with-32-plus-byte-monitoring-secret
 export ICOMMERCE_RATE_LIMIT_PER_MINUTE=120
 # Server-only value used by each Next.js BFF.
