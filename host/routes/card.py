@@ -11,6 +11,8 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from engine_backend.cards import (
     CardProviderError,
+    CardProviderRefused,
+    amount_mismatched,
     public_card_payment,
     retry_allowed,
     verify_stripe_signature,
@@ -184,9 +186,20 @@ def build_router(ctx: HostContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="payment not found") from error
         except PaymentConflict as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
-        except CardProviderError as error:
-            ctx.metrics.card_payment("refund", "provider_error")
+        except CardProviderRefused as error:
+            ctx.metrics.card_payment("refund", "refused")
             raise HTTPException(status_code=502, detail=f"refund not made: {error}") from error
+        except CardProviderError as error:
+            # No answer, or one that does not say what happened.
+            ctx.metrics.card_payment("refund", "provider_error")
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"the refund's outcome is unknown and it may have been made: {error}. "
+                    "Check the provider, then ask again in two minutes; asking again "
+                    "cannot refund twice."
+                ),
+            ) from error
         ctx.metrics.card_payment("refund", "refunded")
         return public_card_payment(payment)
 
@@ -208,7 +221,11 @@ def build_router(ctx: HostContext) -> APIRouter:
             if payment["state"] != "paid_unfulfilled":
                 raise PaymentConflict(f"card payment is {payment['state']}")
             if not retry_allowed(payment):
-                raise PaymentConflict("the amount paid did not match the order; refund it instead")
+                raise PaymentConflict(
+                    "the amount paid did not match the order; refund it instead"
+                    if amount_mismatched(payment)
+                    else "a refund was asked for, so this payment can only be refunded"
+                )
             payment = await ctx.complete_card_payment(
                 payment_id, correlation_id=http_request.state.request_id
             )

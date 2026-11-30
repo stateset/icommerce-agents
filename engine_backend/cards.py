@@ -250,10 +250,13 @@ class StripeCheckoutProvider:
             message = str(
                 problem.get("message") or f"card provider returned HTTP {response.status_code}"
             )
-            # Only a 4xx with the provider's own error body is a definite "no". A 5xx
-            # can follow a request it carried out, and a 409 means the same request is
-            # still in progress under this idempotency key.
-            definite = 400 <= response.status_code < 500 and response.status_code != 409
+            # Only an answer about the request itself is a definite "no": 400 (invalid),
+            # 402 (could not be carried out) or 404 (no such object), with the
+            # provider's own error body. A 5xx can follow a request it carried out; a
+            # 409 means the same request is still in progress under this idempotency
+            # key; a 401, 403 or 429 is about this deployment's key or rate, and says
+            # nothing about the request.
+            definite = response.status_code in (400, 402, 404)
             if definite and problem:
                 raise CardProviderRefused(message, code=problem.get("code"))
             raise CardProviderError(message)
@@ -456,6 +459,18 @@ class CardLedger:
         finally:
             connection.close()
 
+    def count_events(self, payment_id: str, event: str) -> int:
+        connection = self.store._control_connection()
+        try:
+            row = connection.execute(
+                "SELECT count(*) FROM icommerce_card_payment_events "
+                "WHERE payment_id = ? AND event = ?",
+                (payment_id, event),
+            ).fetchone()
+            return int(row[0])
+        finally:
+            connection.close()
+
     def in_flight_for_cart(self, cart_id: str) -> list[str]:
         """Payments that have taken money against ``cart_id`` and not yet ended in an
         order or a refund. Usually none or one; a superseded payment page stays
@@ -648,16 +663,25 @@ class CardPayments:
         if not payment["provider_payment_intent"]:
             raise PaymentConflict("the provider did not report a payment to refund")
         mismatched = amount_mismatched(payment)
+        refusals = await self.store.call(
+            lambda _: self.ledger.count_events(payment_id, "refund_refused")
+        )
+        # The key is the same for every attempt whose outcome is unknown, so a retry
+        # after a lost response cannot refund twice. It changes only after a definite
+        # refusal -- nothing was refunded, and the provider replays its stored answer
+        # for a key it has seen, so the old key would repeat the refusal for a day
+        # after its cause was put right.
+        key = f"refund-{payment_id}" + (f"-{refusals + 1}" if refusals else "")
         # `last_error` is kept: it is what marks a payment as never to be ordered.
         await self.transition(payment_id, {payment["state"]}, "refunding")
         try:
             refund_id = await self.provider.refund(
                 payment_intent=payment["provider_payment_intent"],
-                # A payment for the wrong amount returns whatever it actually took.
-                amount_minor=None if mismatched else payment["amount_minor"],
-                # The same key on every attempt: a retry after a lost response cannot
-                # refund twice.
-                idempotency_key=f"refund-{payment_id}",
+                # No amount returns whatever is left of what the payment took: right
+                # for a payment of the wrong amount, and after a refusal, when part may
+                # already have gone back in the provider's own dashboard.
+                amount_minor=None if mismatched or refusals else payment["amount_minor"],
+                idempotency_key=key,
             )
         except CardProviderRefused as error:
             if error.code == "charge_already_refunded":
@@ -666,13 +690,17 @@ class CardPayments:
                     payment_id, {"refunding", "paid_unfulfilled"}, "refunded", last_error=None
                 )
             # A definite refusal. Refundable again; never orderable (see REFUND_REFUSED).
+            refusal = f"{REFUND_REFUSED}{error}"
             await self.transition(
                 payment_id,
                 {"refunding"},
                 "paid_unfulfilled",
+                event="refund_refused",
                 last_error=(
-                    payment["last_error"] if mismatched else f"{REFUND_REFUSED}{error}"[:500]
-                ),
+                    f"{str(payment['last_error']).split(' | ')[0]} | {refusal}"
+                    if mismatched
+                    else refusal
+                )[:500],
             )
             raise
         # Any other failure -- no answer, a 5xx, an error page -- leaves it unknown

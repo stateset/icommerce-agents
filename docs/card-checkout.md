@@ -116,6 +116,12 @@ refunds and retries.
   already has (the commit is idempotent per cart, so nothing is placed twice);
   otherwise it is parked as `paid_unfulfilled` to retry or refund. Nothing does this on
   a timer, so it waits until someone looks.
+- **A refund Stripe will not make leaves the payment parked.** A disputed charge, for
+  example. It can be refunded again (each attempt after a refusal is a new request, for
+  whatever is left), but it can no longer be ordered, and its cart stays closed to
+  every checkout route. If the money was returned in Stripe's dashboard, asking again
+  here records it once Stripe answers that the charge is already refunded. There is no
+  "close" action for money settled entirely outside this system.
 - **A payment still `paid` after an hour** (the host was too busy when Stripe reported
   it, and Stripe stopped retrying) is parked the same way, when the operator looks.
 - **A cart with card money against it can only be ordered for that payment.** Until the

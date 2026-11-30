@@ -1007,3 +1007,82 @@ def test_a_draft_made_before_a_new_stores_first_restart_stays_a_draft(tmp_path):
     del store
 
     assert EngineStore(path).commerce.products.get(draft.id).status == "draft"
+
+
+# -- Found in the third review --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "refused"),
+    [
+        (400, True),
+        (402, True),
+        (404, True),
+        (401, False),
+        (403, False),
+        (429, False),
+        (409, False),
+        (500, False),
+    ],
+)
+async def test_only_an_answer_about_the_request_itself_counts_as_a_refusal(status, refused):
+    """A bad key or a rate limit says nothing about the refund, and must not mark the
+    payment as one whose refund was refused."""
+    from engine_backend.cards import CardProviderRefused
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"error": {"message": "no", "code": "some_code"}})
+
+    provider = StripeCheckoutProvider(
+        _config(), http=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    with pytest.raises(CardProviderError) as raised:
+        await provider.refund(payment_intent="pi_1", amount_minor=1, idempotency_key="k")
+    await provider.aclose()
+
+    assert isinstance(raised.value, CardProviderRefused) is refused
+
+
+def test_a_refund_asked_for_again_after_a_refusal_is_a_new_request(engine_db):
+    """The provider replays its stored answer for a key it has seen, refusals included,
+    so repeating the key would repeat the refusal after its cause was put right. And
+    what can still be refunded may be less than the whole: part may have gone back in
+    the provider's own dashboard."""
+    from engine_backend.cards import CardProviderRefused
+
+    client, provider, _, payment = _paid_after_the_stock_went(engine_db)
+    provider.fail_refund = CardProviderRefused(
+        "amount exceeds what is left", code="amount_too_large"
+    )
+    assert _refund(client, payment).status_code == 502
+    provider.fail_refund = None
+
+    assert _refund(client, payment).json()["state"] == "refunded"
+
+    again = provider.refunds[0]
+    assert again["idempotency_key"] == f"refund-{payment['payment_id']}-2"
+    assert again["amount_minor"] is None, "whatever is left goes back"
+
+
+def test_the_operator_is_told_when_a_refunds_outcome_is_unknown(engine_db):
+    client, provider, _, payment = _paid_after_the_stock_went(engine_db)
+    provider.fail_refund = CardProviderError("card provider returned HTTP 502 without JSON")
+
+    unknown = _refund(client, payment)
+
+    assert unknown.status_code == 502
+    assert "may have been made" in unknown.json()["detail"]
+    assert "not made" not in unknown.json()["detail"]
+
+
+def test_the_operator_is_told_why_a_refused_refund_cannot_be_ordered(engine_db):
+    from engine_backend.cards import CardProviderRefused
+
+    client, provider, _, payment = _paid_after_the_stock_went(engine_db)
+    provider.fail_refund = CardProviderRefused("disputed", code="charge_disputed")
+    _refund(client, payment)
+
+    retried = _retry(client, payment)
+
+    assert retried.status_code == 409
+    assert "refund" in retried.json()["detail"] and "amount" not in retried.json()["detail"]

@@ -283,4 +283,29 @@ describe("CartPanel", () => {
     expect(leave).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(CARD_KEY)).toBeNull();
   });
+
+  it("does not let an unpaid card payment's wait hide an order placed another way", async () => {
+    sessionStorage.setItem(CARD_KEY, JSON.stringify({ paymentId: "card_1", sessionId: "s-1" }));
+    api.fetchCardPayment.mockResolvedValue({
+      status: 200,
+      body: { payment_id: "card_1", state: "pending", order_number: null },
+    });
+    api.checkout.mockResolvedValue({
+      status: 200,
+      body: { order_number: "ORD-1", receipt: { ok: true, sealed: true, receipt_id: "rcpt-7" } },
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(
+      <CartPanel cart={cart} busy={false} stablecoinAvailable={false} cardAvailable directCheckoutAvailable sessionId="s-1" />,
+    );
+    await screen.findByText(/Waiting for the card payment to be confirmed/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Place demo order" }));
+    await waitFor(() => expect(screen.getByText("Order ORD-1")).toBeTruthy());
+    await vi.advanceTimersByTimeAsync(7000);
+    vi.useRealTimers();
+
+    expect(screen.getByText("Order ORD-1")).toBeTruthy();
+    expect(screen.queryByText(/Waiting for the card payment/)).toBeNull();
+  });
 });

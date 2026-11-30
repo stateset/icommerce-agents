@@ -15,6 +15,8 @@ import type { CartPayload, ShippingAddress } from "../../lib/types";
 const CARD_PENDING_KEY = "icommerce.pendingCardPayment";
 // How long a returning shopper's payment is polled before the page stops asking.
 const CARD_POLL_LIMIT = 200; // every 3s: ten minutes
+// How long an unpaid payment's wait is mentioned before the page goes quiet.
+const CARD_PENDING_NOTICE_POLLS = 20; // a minute
 
 /** The provider's payment page must be a secure web address (plain http only for a
  *  stand-in on this machine). The host supplies it, but the browser follows it. */
@@ -79,6 +81,9 @@ export function CartPanel({
     | { ok: false; message: string }
     | null
   >(null);
+  // What a returning shopper is told while their card payment is undecided. Kept apart
+  // from `result` so it can never replace the outcome of a checkout.
+  const [cardNotice, setCardNotice] = useState<string | null>(null);
 
   const items = cart?.items ?? [];
   const count = items.reduce((sum, item) => sum + item.quantity, 0);
@@ -166,9 +171,13 @@ export function CartPanel({
         sessionStorage.removeItem(CARD_PENDING_KEY);
       }
     }
-    function finish(next: Parameters<typeof setResult>[0]) {
+    function stop() {
       window.clearInterval(timer);
       forget();
+      setCardNotice(null);
+    }
+    function finish(next: Parameters<typeof setResult>[0]) {
+      stop();
       setResult(next);
     }
     async function recover() {
@@ -186,7 +195,7 @@ export function CartPanel({
       }
       const payment = response.body;
       if (!payment || typeof payment.state !== "string") {
-        if (polls >= CARD_POLL_LIMIT) window.clearInterval(timer);
+        if (polls >= CARD_POLL_LIMIT) stop();
         return; // a passing failure: ask again
       }
       if (payment.state === "completed" && payment.order_number) {
@@ -201,13 +210,17 @@ export function CartPanel({
         });
       } else if (payment.state === "refunded") {
         finish({ ok: false, message: `Payment ${pending.paymentId} was refunded; no order was placed.` });
+      } else if (polls >= CARD_POLL_LIMIT) {
+        stop(); // the marker goes too, so a reload does not start this again
+      } else if (payment.state === "pending" && polls > CARD_PENDING_NOTICE_POLLS) {
+        // Still unpaid after a minute: most likely the shopper came back without
+        // paying. Keep asking quietly in case the provider is only slow to report.
+        setCardNotice(null);
       } else {
         // pending, paid or committing: nothing has been decided yet.
-        setResult({
-          ok: false,
-          message: `Waiting for the card payment to be confirmed (${pending.paymentId}). If you did not pay, nothing was charged and you can carry on.`,
-        });
-        if (polls >= CARD_POLL_LIMIT) window.clearInterval(timer);
+        setCardNotice(
+          `Waiting for the card payment to be confirmed (${pending.paymentId}). If you did not pay, nothing was charged and you can carry on.`,
+        );
       }
     }
     const timer = window.setInterval(() => void recover(), 3000);
@@ -479,6 +492,7 @@ export function CartPanel({
           Only a trusted checkout action completes an order. The assistant can manage the bag,
           but it never signs or submits payment for you.
         </p>
+        {cardNotice && !result?.ok ? <div className="order-result">{cardNotice}</div> : null}
         {result ? (
           result.ok ? (
             <div className="order-result success">

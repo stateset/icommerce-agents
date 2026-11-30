@@ -124,8 +124,11 @@ def build_router(ctx: HostContext) -> APIRouter:
                 raise PaymentConflict("quoted cart is no longer attached to this session")
             snapshot = await _cart_payment_snapshot(session, before["cart_id"])
             # Before the transfer settles, not after: a card payment that arrived
-            # since the quote means this cart is already paid for.
-            await ctx.require_no_card_payment(before["cart_id"])
+            # since the quote means this cart is already paid for. Only while this
+            # payment has not moved money itself -- a repeated settle of one that has
+            # must still get its stored outcome.
+            if before["state"] == "quoted":
+                await ctx.require_no_card_payment(before["cart_id"])
             payment = await stablecoin_payments.verify_and_settle(
                 payment_id=payment_id,
                 session_id=session.session_id,
