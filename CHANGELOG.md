@@ -5,6 +5,8 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-30
+
 ### Added
 
 - `ICOMMERCE_STORE_FILE`: one JSON file of products, stock, policies, customers and a
@@ -192,7 +194,8 @@ the authoritative commit-level record; notable operator-visible changes are list
 - Authenticated same-origin web BFFs, Prometheus metrics, online backups, and hardened
   production configuration validation.
 
-[Unreleased]: https://github.com/stateset/icommerce-agents/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/stateset/icommerce-agents/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/stateset/icommerce-agents/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/stateset/icommerce-agents/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/stateset/icommerce-agents/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/stateset/icommerce-agents/compare/v0.9.0...v0.10.0
