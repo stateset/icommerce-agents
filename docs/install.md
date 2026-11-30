@@ -16,6 +16,15 @@ If the submodule was not fetched with the clone:
 git submodule update --init
 ```
 
+## Docker instead
+
+`docker compose up --build` from a checkout with the submodule runs the same demo
+(`run_demo.py --web --tour`) in one container, on a base image with a new enough glibc,
+so none of the Python, Node or glibc requirements on this page apply. It is a way to
+try the reference implementation, not a deployment: demo authentication, dev web
+servers, ports published on `127.0.0.1` only. The store lives in the `demo-data`
+volume; `docker compose down -v` discards it.
+
 ## The glibc caveat
 
 `stateset-embedded` publishes prebuilt wheels tagged `manylinux_2_34`. On a system with

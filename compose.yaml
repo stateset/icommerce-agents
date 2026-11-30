@@ -1,0 +1,28 @@
+# docker compose up --build
+#
+# Storefront on http://localhost:3000, merchant portal on http://localhost:3100, host
+# on http://localhost:8000. Move any of them by setting STOREFRONT_PORT, PORTAL_PORT or
+# ICOMMERCE_HOST_PORT (in the shell or in .env); the same port is used inside and
+# outside the container so the host's allowed browser origins stay correct.
+#
+# Ports are published on 127.0.0.1 only: the demo signs every visitor in as a seeded
+# customer or operator and must not be reachable from another machine.
+services:
+  demo:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      STOREFRONT_PORT: ${STOREFRONT_PORT:-3000}
+      PORTAL_PORT: ${PORTAL_PORT:-3100}
+      ICOMMERCE_HOST_PORT: ${ICOMMERCE_HOST_PORT:-8000}
+    ports:
+      - "127.0.0.1:${STOREFRONT_PORT:-3000}:${STOREFRONT_PORT:-3000}"
+      - "127.0.0.1:${PORTAL_PORT:-3100}:${PORTAL_PORT:-3100}"
+      - "127.0.0.1:${ICOMMERCE_HOST_PORT:-8000}:${ICOMMERCE_HOST_PORT:-8000}"
+    volumes:
+      - demo-data:/data
+
+volumes:
+  demo-data:
