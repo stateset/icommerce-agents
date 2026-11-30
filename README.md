@@ -149,6 +149,7 @@ outcomes until an operator reconciles observed live state.
 | Add or update cart | Provenance and option checks | Not governed | Cart state |
 | Checkout | Human-clicked host route | `checkout.commit` | Sealed kernel receipt |
 | Stablecoin checkout | Immutable cart-bound x402 quote, verify/settle, replay barrier | `checkout.commit` after settlement | Chain transaction + sealed kernel receipt |
+| Card checkout | Hosted payment page for the engine's exact total; signed webhook; amount, currency and paid-cart checks | `checkout.commit` after the provider reports payment | Provider payment id + sealed kernel receipt |
 | Stage merchant change | Provenance and guardrails | No live mutation | Staged proposal + digest |
 | Apply price, content, promotion, or campaign change | Approval, single claim, target lease, stale-preview check | Not governed | Activity-log id |
 | Restock a new SKU | Same apply controls | `inventory.item.create` | Sealed kernel receipt |
@@ -173,6 +174,9 @@ exception and avoids implying broader kernel coverage.
 - Disabled-by-default x402 v2 stablecoin checkout with exact engine totals, short-lived
   cart/address/payer-bound quotes, facilitator verification and settlement, durable
   replay protection, idempotent order completion, and fail-closed reconciliation state.
+- Disabled-by-default card checkout on a hosted Stripe page: the order is placed by a
+  signed webhook through the same guarded commit, and a payment that cannot become an
+  order is parked for the operator to refund or retry. Not yet run against Stripe.
 - Merchant analytics, listings, inventory alerts, staged changes, approval, apply,
   and explicit reconciliation for ambiguous outcomes.
 - Human-only refund preview/apply with exact decimal amounts, canonical proposal
@@ -228,10 +232,13 @@ application, the smoke script, or the eval runner. With no key, `/capabilities` 
 
 The FastAPI host exposes:
 
-- Shopping: session start/end, streaming chat, cart reads/writes, checkout, and orders.
+- Shopping: session start/end, streaming chat, a product listing, cart reads/writes,
+  checkout, and orders.
 - Stablecoin: authenticated x402 quote/settle and shopper-scoped payment status routes.
 - Stablecoin operations: merchant-scoped recovery queue and externally verified
   settlement reconciliation; ambiguous settlement is never automatically retried.
+- Card: start a hosted payment, shopper-scoped status, the provider's signed webhook,
+  and the operator's queue with refund and retry.
 - Merchant: session start/end, streaming chat, staged-change approval, apply state,
   reconciliation, and governed refund preview/apply.
 - Operations: `/capabilities`, `/healthz`, `/readyz`, and authenticated opt-in
@@ -283,6 +290,9 @@ and an external signing client. It never stores a payer private key. See the
 [stablecoin checkout guide](docs/stablecoin-checkout.md) for configuration, protocol,
 failure recovery, and the boundaries that remain deployment responsibilities.
 
+Card checkout is a second separately enabled rail, on a hosted Stripe payment page. See
+the [card checkout guide](docs/card-checkout.md).
+
 Principal/cart bindings, chat transcripts and provenance, approvals, target leases, and
 stablecoin payments are durable and cross-process safe. A database lease and an
 OS-held turn lock admit only one worker for each session, even if a process pauses
@@ -326,7 +336,7 @@ explains exactly what green CI proves—and what it does not.
 ## Repository map
 
 - `vendor/commerce-agents/` — pinned upstream architecture as an unmodified submodule.
-- `engine_backend/` — `agent_config.py`, `analysis.py`, `apply.py`, `approvals.py`, `catalog.py`,
+- `engine_backend/` — `agent_config.py`, `analysis.py`, `apply.py`, `approvals.py`, `cards.py`, `catalog.py`,
   `content.py`, `custom_objects.py`, `kernel.py`, `listings.py`, `merchant.py`,
   `migrations.py`, `money.py`, `reconciliation.py`, `refunds.py`, `search.py`,
   `seed.py`, `staging.py`, `stablecoins.py`, `store.py`, `store_file.py`, and `storefront.py` implement
@@ -362,6 +372,7 @@ explains exactly what green CI proves—and what it does not.
 - [Backend-to-engine mapping](docs/mapping.md)
 - [MCP deployment](docs/mcp.md)
 - [Stablecoin checkout](docs/stablecoin-checkout.md)
+- [Card checkout](docs/card-checkout.md)
 - [Testing scope and live eval record](docs/testing.md)
 - [Workflow design](.github/workflows/README.md)
 

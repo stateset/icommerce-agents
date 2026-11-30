@@ -64,6 +64,10 @@ def _env_bool(name: str, default: bool = False) -> bool:
     raise ValueError(f"{name} must be true or false")
 
 
+# States in which a transfer has, or may have, moved and no order has resulted yet.
+HOLDING_STATES = ("settling", "settled", "checkout_committing", "reconciliation_required")
+
+
 @dataclass(frozen=True)
 class StablecoinConfig:
     """One deliberately narrow production rail: exact-payment ERC-20 over x402 v2."""
@@ -448,6 +452,21 @@ class StablecoinLedger:
         connection = self.store._control_connection()
         try:
             return self._get(connection, payment_id, session_id)
+        finally:
+            connection.close()
+
+    def holding_for_cart(self, cart_id: str) -> list[str]:
+        """Payments whose transfer has, or may have, moved against ``cart_id`` without
+        yet ending in an order."""
+        connection = self.store._control_connection()
+        try:
+            marks = ", ".join("?" for _ in HOLDING_STATES)
+            rows = connection.execute(
+                f"SELECT payment_id FROM icommerce_stablecoin_payments WHERE cart_id = ? "
+                f"AND state IN ({marks})",
+                (cart_id, *HOLDING_STATES),
+            ).fetchall()
+            return [str(row[0]) for row in rows]
         finally:
             connection.close()
 
@@ -905,6 +924,11 @@ class StablecoinPayments:
         if self.ledger is None:
             raise PaymentNotFound(payment_id)
         return await asyncio.to_thread(self.ledger.get, payment_id, session_id)
+
+    async def holding_for_cart(self, cart_id: str) -> list[str]:
+        if self.ledger is None:
+            return []
+        return await asyncio.to_thread(self.ledger.holding_for_cart, cart_id)
 
     async def get_for_operator(self, payment_id: str, store_id: str) -> dict[str, Any]:
         if self.ledger is None:

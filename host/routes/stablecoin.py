@@ -55,6 +55,11 @@ def build_router(ctx: HostContext) -> APIRouter:
         cart_id = storefront.session_cart_id(session.session_id)
         if cart_id is None:
             raise HTTPException(status_code=409, detail="no cart to check out")
+        cart = await store.call(lambda c: c.carts.get(cart_id))
+        if cart is None or str(cart.status).lower() == "completed":
+            # A session keeps its cart after ordering; paying for it again would be a
+            # second payment for the same order.
+            raise HTTPException(status_code=409, detail="this cart was already checked out")
         snapshot = await _cart_payment_snapshot(session, cart_id)
         if not snapshot["items"] or snapshot["grand_total_exact"] is None:
             raise HTTPException(status_code=409, detail="cart is empty")
@@ -62,7 +67,10 @@ def build_router(ctx: HostContext) -> APIRouter:
         # store does not hold. Stock can still be taken between this quote and its
         # settlement; the commit behind a settled payment checks again and parks the
         # payment for operator reconciliation rather than oversell.
+        await ctx.require_sellable(cart_id)
         await ctx.require_stock(cart_id)
+        # Nor for a cart the card rail has already taken money against.
+        await ctx.require_no_card_payment(cart_id)
         customer = await store.call(lambda c: c.customers.get(binding.subject_id))
         shipping = request.shipping_address.model_dump(mode="json")
         try:
@@ -120,6 +128,12 @@ def build_router(ctx: HostContext) -> APIRouter:
             if current_cart_id != before["cart_id"]:
                 raise PaymentConflict("quoted cart is no longer attached to this session")
             snapshot = await _cart_payment_snapshot(session, before["cart_id"])
+            # Before the transfer settles, not after: a card payment that arrived
+            # since the quote means this cart is already paid for. Only while this
+            # payment has not moved money itself -- a repeated settle of one that has
+            # must still get its stored outcome.
+            if before["state"] == "quoted":
+                await ctx.require_no_card_payment(before["cart_id"])
             payment = await stablecoin_payments.verify_and_settle(
                 payment_id=payment_id,
                 session_id=session.session_id,
@@ -154,6 +168,15 @@ def build_router(ctx: HostContext) -> APIRouter:
                     correlation_id=http_request.state.request_id,
                     failure="stablecoin settled but checkout commit did not complete",
                 )
+            except HTTPException as error:
+                if error.status_code == 503:
+                    metrics.stablecoin_payment("checkout", "busy")
+                    raise
+                metrics.stablecoin_payment("checkout", "reconciliation_required")
+                raise HTTPException(
+                    status_code=202,
+                    detail="payment settled; checkout requires reconciliation",
+                ) from error
             except Exception as error:
                 metrics.stablecoin_payment("checkout", "reconciliation_required")
                 raise HTTPException(

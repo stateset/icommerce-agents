@@ -23,8 +23,11 @@ from stateset_embedded import Commerce
 
 from engine_backend import custom_objects, money, staging
 from engine_backend.catalog import (
+    PAUSED_LABEL,
     resolve_product_and_merch,
     resolve_variant_row,
+    set_paused,
+    status_label,
     write_merchandising,
 )
 from engine_backend.kernel import KernelClient
@@ -92,7 +95,7 @@ async def validate_preconditions(
             if item.field != "status":
                 continue
             resolved = await resolve_product_and_merch(ctx.store, item.target)
-            current = None if resolved is None else resolved[0].status
+            current = None if resolved is None else status_label(*resolved)
             if current != item.before:
                 raise ChangeNotApplicable(
                     f"{item.target} status changed since this change was staged "
@@ -287,11 +290,9 @@ async def _apply_status_change(
     if resolved is None:
         raise ChangeNotApplicable(f"no listing with id {item.target!r}")
     product, _merch = resolved
-    await ctx.store.write_sql(
-        "UPDATE products SET status = ?, "
-        "updated_at = datetime('now'), version = version + 1 WHERE id = ?",
-        (str(item.after), product.id),
-    )
+    # A pause is the adapter's flag; the engine's status is only ever written through
+    # its own `products.update`, and only to publish.
+    await set_paused(ctx.store, product.id, str(item.after) == PAUSED_LABEL)
     return await _log_apply(ctx, change, f"set status of {item.target} to {item.after}")
 
 
@@ -308,11 +309,12 @@ async def _apply_listing_update(
     attributes = dict(merch.attributes)
     for item in change.items:
         if item.field == "description":
-            await ctx.store.write_sql(
-                "UPDATE products SET description = ?, "
-                "updated_at = datetime('now'), version = version + 1 WHERE id = ?",
-                (str(item.after), product.id),
-            )
+            description = str(item.after)
+
+            def set_description(c: Commerce, description: str = description) -> None:
+                c.products.update(product.id, description=description)
+
+            await ctx.store.write(f"product:{product.id}", set_description)
         elif item.field in merch_field_names:
             updates[item.field] = item.after
         elif item.field == "attributes" and isinstance(item.after, dict):

@@ -16,7 +16,13 @@ from merchant_agent.types import Listing
 from stateset_embedded import Product, ProductVariant
 
 from engine_backend import money
-from engine_backend.catalog import CatalogRow, Merchandising, catalog_rows, list_variants
+from engine_backend.catalog import (
+    CatalogRow,
+    Merchandising,
+    catalog_rows,
+    list_variants,
+    status_label,
+)
 from engine_backend.store import EngineStore
 
 _STATUSES = {"active", "paused", "draft", "out_of_stock"}
@@ -52,7 +58,7 @@ def shape(row: CatalogRow, variant_count: int = 1, variant_of: str | None = None
     return ListingShape(
         id=row.variant.sku,
         title=title(row.product, row.variant, variant_count),
-        product_status=row.product.status,
+        product_status=status_label(row.product, row.merch),
         merch=row.merch,
         price=money.to_float(row.variant.price_exact),
         stock=stock,
@@ -86,7 +92,7 @@ def family_shape(
     return ListingShape(
         id=product.id,
         title=product.name,
-        product_status=product.status,
+        product_status=status_label(product, merch),
         merch=merch,
         price=min(prices) if prices else 0.0,
         stock=total_stock,

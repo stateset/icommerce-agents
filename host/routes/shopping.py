@@ -66,8 +66,42 @@ def build_router(ctx: HostContext) -> APIRouter:
             raise HTTPException(
                 status_code=404, detail=f"no product with id {request.product_id!r}"
             )
+        if not await storefront.is_on_sale(request.product_id):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error_code": "product.unavailable",
+                    "error_message": f"{request.product_id} is not for sale right now",
+                },
+            )
         cart = await storefront.add_to_cart(session, request.product_id, request.quantity)
         return await _cart_payload(session, cart)
+
+    @router.get("/shopping/products")
+    async def shopping_products(x_session_id: str | None = Header(default=None)) -> dict[str, Any]:
+        """What the store sells, one entry per purchasable variant, in the shape of the
+        assistant's ``products`` component. It lets the storefront fill a bag when no
+        model is configured; it is a read and never touches a cart."""
+        _bound_shopping_context(x_session_id)
+        return {
+            "title": "All products",
+            "items": [
+                {
+                    "product": {
+                        "product_id": product.product_id,
+                        "title": product.title,
+                        "brand": product.brand,
+                        "price": product.price,
+                        "price_exact": price_exact,
+                        "currency": "USD",
+                        "category": product.category,
+                        "image_url": product.image_url,
+                        "in_stock": product.in_stock,
+                    }
+                }
+                for product, price_exact in await storefront.browse()
+            ],
+        }
 
     @router.get("/shopping/cart")
     async def shopping_cart_read(x_session_id: str | None = Header(default=None)) -> dict[str, Any]:

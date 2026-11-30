@@ -15,6 +15,7 @@ class HostMetrics:
         self._policy_rewrites: Counter[str] = Counter()
         self._kernel_commands: Counter[tuple[str, str]] = Counter()
         self._stablecoin_payments: Counter[tuple[str, str]] = Counter()
+        self._card_payments: Counter[tuple[str, str]] = Counter()
         self._duration_buckets: Counter[tuple[str, str, float]] = Counter()
         self._duration_count: Counter[tuple[str, str]] = Counter()
         self._duration_sum: defaultdict[tuple[str, str], float] = defaultdict(float)
@@ -41,12 +42,17 @@ class HostMetrics:
         with self._lock:
             self._stablecoin_payments[(action, outcome)] += 1
 
+    def card_payment(self, action: str, outcome: str) -> None:
+        with self._lock:
+            self._card_payments[(action, outcome)] += 1
+
     def render(self) -> str:
         with self._lock:
             requests = dict(self._requests)
             rewrites = dict(self._policy_rewrites)
             commands = dict(self._kernel_commands)
             stablecoin_payments = dict(self._stablecoin_payments)
+            card_payments = dict(self._card_payments)
             duration_buckets = dict(self._duration_buckets)
             duration_count = dict(self._duration_count)
             duration_sum = dict(self._duration_sum)
@@ -113,6 +119,16 @@ class HostMetrics:
             lines.append(
                 f'icommerce_stablecoin_payments_total{{action="{action}",'
                 f'outcome="{outcome}"}} {count}'
+            )
+        lines.extend(
+            [
+                "# HELP icommerce_card_payments_total Card payment outcomes.",
+                "# TYPE icommerce_card_payments_total counter",
+            ]
+        )
+        for (action, outcome), count in sorted(card_payments.items()):
+            lines.append(
+                f'icommerce_card_payments_total{{action="{action}",outcome="{outcome}"}} {count}'
             )
         return "\n".join(lines) + "\n"
 

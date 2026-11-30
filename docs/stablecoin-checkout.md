@@ -125,7 +125,7 @@ addition to normal merchant access. A production operator runbook
 must compare facilitator and block-explorer/RPC evidence before using it to refund,
 complete, or retry a payment.
 
-The stablecoin journal is adapter-owned because `stateset-embedded` 1.28.5's Python
+The stablecoin journal is adapter-owned because `stateset-embedded` 1.40.0's Python
 binding does not expose the engine's native x402 intent methods. StateSet remains the
 cart/order authority and its policy kernel still commits checkout. When the Python
 binding exposes native x402 intents, the adapter should dual-write/migrate these records
@@ -157,6 +157,18 @@ its signing policy, test it on the configured network, and reconcile its account
 in-process provider adapter is configured.
 
 ## Deliberate boundaries
+
+- **One payment route per cart at a time.** Once a transfer has, or may have, settled
+  against a cart, that cart cannot be checked out by card or by the demo order route
+  until the payment ends in an order or is closed by the operator
+  (`cart.payment_in_progress`). A cart that was already ordered is not quoted again.
+- **An order placed but not recorded is found, not repeated.** If the host stops
+  between the kernel commit and recording it, the shopper's retry or the operator's
+  `confirmed_settled` reads the existing order back from the kernel instead of checking
+  stock the order itself consumed.
+- **A payment whose shopping session has ended cannot become an order.** Sessions and
+  their carts expire. `confirmed_settled` is then refused with 409; close the payment
+  as `settled_unfulfilled` and refund it.
 
 - The API is ready for autonomous x402 clients, and the Next.js storefront includes a
   provider-neutral EIP-1193 wallet flow: it requests an account, switches only to the

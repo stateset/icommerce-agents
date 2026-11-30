@@ -7,7 +7,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from ..context import HostContext
-from . import merchant, refunds, sessions, shopping, stablecoin, system
+from . import card, merchant, refunds, sessions, shopping, stablecoin, system
 
 
 def build_routers(ctx: HostContext) -> list[APIRouter]:
@@ -16,6 +16,7 @@ def build_routers(ctx: HostContext) -> list[APIRouter]:
         sessions.build_router(ctx),
         shopping.build_router(ctx),
         stablecoin.build_router(ctx),
+        card.build_router(ctx),
         merchant.build_router(ctx),
         refunds.build_router(ctx),
     ]

@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../../lib/api", () => api);
 // The panel embeds the stablecoin operations panel, which is exercised on its own.
 vi.mock("./StablecoinPayments", () => ({ StablecoinPayments: () => null }));
+vi.mock("./CardPayments", () => ({ CardPayments: () => null }));
 
 import { ChangesPanel } from "./ChangesPanel";
 

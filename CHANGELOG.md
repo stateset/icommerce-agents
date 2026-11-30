@@ -5,6 +5,79 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+### Added
+
+- The storefront lists the catalog itself (`GET /shopping/products`, one entry per
+  purchasable variant) with "Add to bag" on each product, so a bag can be filled and an
+  order placed with no assistant configured. Sold-out products are shown and disabled.
+  The bag now stays in view while the page scrolls.
+
+### Changed
+
+- The engine is `stateset-embedded` 1.40.0 (was 1.28.5). It sells only `active`
+  products, so seeding now publishes what it creates, and a store from an older version,
+  where products were drafts and sold anyway, is published as it stood the first time
+  it is opened (once per database).
+  Reinstall dependencies after updating (`pip install -e ".[dev]"`).
+- A product's description and status are written through the engine's own
+  `products.update`. Only a variant's price is still written with direct SQL.
+- A draft product is not for sale and not shown to shoppers. A merchant's "activate"
+  publishes it.
+
+### Fixed
+
+- Pausing a listing no longer breaks the store. An applied "pause" wrote the status
+  `paused`, which the engine cannot read back, so every later call that listed or read
+  products failed for shoppers and the merchant alike. A pause is now the adapter's own
+  flag beside the listing, so a product with open orders can be paused too; a store
+  already holding the bad value is repaired when it is opened.
+- A paused product is no longer for sale. It is left out of the assistant's search and
+  product details, cannot be added to a bag, and a bag already holding it cannot be
+  checked out or quoted for stablecoin payment.
+- The merchant can stage a listing update, pause or reactivation for a listing named by
+  its SKU. Resolving a SKU raised "Invalid UUID", so for single-variant listings none of
+  these could be staged.
+- The merchant still sees paused listings and can reactivate them.
+- A bag line, and the order line the engine copies from it, now carries the product's
+  full name ("Ridgeline 2-Person Tent (Tan)") instead of the variant's alone ("Tan").
+  Lines already in a cart or on an order keep the name they were written with.
+- Card checkout on a hosted Stripe payment page, off unless
+  `ICOMMERCE_CARD_CHECKOUT_ENABLED` and the Stripe settings are set. The order is placed
+  when Stripe's signed webhook reports the payment, through the same guarded commit as
+  other checkouts. A payment that cannot become an order (stock gone, cart changed,
+  wrong amount) is parked as `paid_unfulfilled` for the operator to refund or retry from
+  the merchant portal. Tested against a fake provider; not yet run against Stripe. See
+  `docs/card-checkout.md`.
+- A card payment whose commit the host did not finish is settled when the operator
+  opens the card payment queue: marked completed against the order it already has, or
+  parked to retry or refund if no order was placed.
+- Card payments can no longer be left with no way out or credited to the wrong order:
+  a retry that finds the host busy stays in the operator's queue; a refund that never
+  heard back can be finished; a payment for the wrong amount can be refunded but not
+  ordered; a payment for a cart already checked out another way is parked for refund;
+  and a cart with card money against it cannot be checked out by another route.
+  Nobody is sent to pay for a product that has been taken off sale. Once a refund has
+  been asked for, the payment can never be turned into an order, and stablecoin checkout
+  refuses such a cart before any transfer settles.
+- A shopper returning from the card payment page is told what is happening: that the
+  payment is still being confirmed, or that this page can no longer check it and not to
+  pay again. The page stops asking after ten minutes, and it does not open a payment
+  page address that is not a secure web address.
+- Control schema version 3 adds the card payment ledger. It is a forward-only
+  migration; a v0.14.0 host refuses a database that has it.
+
+### Fixed (stablecoin checkout, found in review)
+
+- A settled payment whose order was placed but not recorded is completed with that
+  order on retry, instead of failing a stock check against the order's own units and
+  being left refundable while the order ships.
+- A cart that was already ordered is no longer quoted, and a cart a settled transfer
+  stands against cannot be checked out by another route.
+- Confirming a payment whose shopping session has ended answers 409 with what to do,
+  not 500.
+- A settle request that finds the host busy answers 503 and can be repeated, instead
+  of parking the payment for the operator.
+
 ## [0.14.0] - 2026-11-30
 
 ### Added

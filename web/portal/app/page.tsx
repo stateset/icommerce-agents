@@ -20,6 +20,7 @@ export default function PortalPage() {
   >("checking");
   const [changes, setChanges] = useState<Record<string, StagedChange>>({});
   const [stablecoinAvailable, setStablecoinAvailable] = useState(false);
+  const [cardAvailable, setCardAvailable] = useState(false);
   const [brand, setBrand] = useState("ACME Supply");
   const [stablecoinRefundsAvailable, setStablecoinRefundsAvailable] =
     useState(false);
@@ -36,6 +37,7 @@ export default function PortalPage() {
         if (!cancelled) {
           setAssistant(caps?.assistant ?? "unconfigured");
           setStablecoinAvailable(caps?.stablecoin_checkout === "available");
+          setCardAvailable(caps?.card_checkout === "available");
           if (caps?.brand_name) {
             setBrand(caps.brand_name);
             document.title = `${caps.brand_name} Merchant Portal`;
@@ -139,6 +141,7 @@ export default function PortalPage() {
           changes={changes}
           onRefresh={refreshChanges}
           stablecoinAvailable={stablecoinAvailable}
+          cardAvailable={cardAvailable}
           stablecoinRefundsAvailable={stablecoinRefundsAvailable}
           sessionId={session.sessionId}
         />
@@ -229,6 +232,7 @@ export default function PortalPage() {
         changes={changes}
         onRefresh={refreshChanges}
         stablecoinAvailable={stablecoinAvailable}
+        cardAvailable={cardAvailable}
         stablecoinRefundsAvailable={stablecoinRefundsAvailable}
         sessionId={session.sessionId}
       />

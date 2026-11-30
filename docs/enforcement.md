@@ -136,6 +136,19 @@ carts racing for the last units cannot both complete, on one worker or several. 
 itself is held still by `EngineStorefront.cart_guard`, which every cart edit also takes,
 so an edit cannot land between the check and the commit and be committed unchecked.
 
+A product is for sale when the engine has it `active` and the merchant has not paused
+it. The engine's product statuses are `draft`, `active` and `archived`; it creates
+products as drafts and itself refuses to sell anything that is not `active`, so seeding
+publishes what it creates. "Paused" is not an engine status. It is the adapter's own
+flag, `Merchandising.paused`, because the engine refuses to unpublish a product that
+open orders or reservations still reference and a merchant must be able to stop selling
+one at any time. `catalog.on_sale` is the one rule shopper-facing code reads: the
+assistant's search and product details leave an off-sale product out, `add_to_cart` and
+`POST /shopping/cart/add` refuse it (`product.unavailable`), and `commit_cart` refuses a
+cart that holds one (`cart.unavailable_product`), so a pause also takes effect on bags
+that already hold the product. A merchant's "activate" clears the flag and publishes a
+draft.
+
 A cart also holds the stock in it. Every cart edit replaces the cart's holds with one
 `inventory.reserve` per line (`EngineStorefront._hold_cart`), which takes the units out
 of what is available to everyone else for `ICOMMERCE_CART_HOLD_SECONDS` (default 1800;
@@ -159,20 +172,26 @@ is final (nothing leaves `failed`, so no late commit can race a refund) and is t
 `failed` shape the refund routes accept. And a SKU with no inventory item is untracked
 and not checked.
 
+## A promotion is a price change, not a schedule
+
+Applying an approved promotion writes the discounted price to each variant at once,
+whatever its start date, and nothing restores the earlier price at its end date. The
+dates are stored on the `promotion` record for people to read; no part of this repo
+acts on them. The promotion guardrail (the discount cap in `merchant_agent.changes`) is
+also looser than the one on a plain price update, so an approved promotion can move a
+price further than a price update could. The operator approving a promotion is
+approving a lasting price, and ending it is a second, separately approved price change.
+
 ## Two things the binding does not expose, and why the workaround is sound
 
-The installed `stateset-embedded` binding (1.28.5) exposes no mutator for variant
-price, product status, or product description — no `products.update`, no variant-price
-setter. `engine_backend/apply.py`'s dispatch functions write these three fields with
-direct parameterized SQL, through `EngineStore.write_sql`, against the store's own
-SQLite file instead. This was checked against the schema and its triggers directly, not
-assumed: `PRAGMA table_info` shows neither `products` nor `product_variants` has a
-trigger that maintains `updated_at` or `version`, so setting both by hand (as those
-writes do) is complete — there is nothing else on either table
-for a raw `UPDATE` to miss. `products`' `product_fts_{ai,ad,au}` triggers, which keep its
-full-text search index in sync, are schema-level rather than connection-level, so they
-fire identically for a write from this module's own connection as for one from the
-engine's own handle. See `docs/mapping.md` for the full write-fallback list.
+The installed `stateset-embedded` binding (1.40.0) has `products.update` for a product's
+description and status, and `engine_backend/apply.py` writes both through it. It has no
+mutator for a variant's price, so a price update and a promotion still write
+`product_variants.price` with direct parameterized SQL, through `EngineStore.write_sql`,
+against the store's own SQLite file. This was checked against the schema and its
+triggers directly, not assumed: `product_variants` has no trigger that maintains
+`updated_at` or `version`, so setting both by hand (as that write does) is complete —
+there is nothing else on the table for a raw `UPDATE` to miss. See `docs/mapping.md` for the full write-fallback list.
 
 Reaching the row correctly is only half of sound, and the other half is not free. Two
 SQLite libraries are open on that file — the engine's and Python's — and a direct-SQL

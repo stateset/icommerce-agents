@@ -69,6 +69,7 @@ def build_router(ctx: HostContext) -> APIRouter:
                 if stablecoin_config.enabled
                 else "disabled"
             ),
+            "card_checkout": "available" if ctx.card_config.enabled else "disabled",
             "direct_checkout": "available" if authenticator.config.mode == "demo" else "disabled",
             # What the web apps title themselves with: the store file's brand, or ACME's.
             "brand_name": brand_name(),

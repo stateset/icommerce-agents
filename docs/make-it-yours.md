@@ -85,8 +85,8 @@ ask the merchant agent for a listing, or stage a price change and approve it.
   come from JWT mode; see "Production configuration" in the README.
 - **How an order is paid for.** Direct checkout is demo-only. A deployment with real
   authentication completes orders through stablecoin checkout
-  (`docs/stablecoin-checkout.md`) or a payment rail you add in front of
-  `HostContext.commit_cart`.
+  (`docs/stablecoin-checkout.md`), card checkout (`docs/card-checkout.md`) or a payment
+  rail you add in front of `HostContext.commit_cart`.
 - **The agents' voice and rules.** `engine_backend/agent_config.py` holds the brand
   voice for each agent; the prompts, tools and gates come from the vendored
   `commerce-agents` packages and are not edited here.

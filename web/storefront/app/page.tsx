@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAgentTurn, useSession } from "web-shared";
 import type { AgentEvent } from "web-shared";
-import { api, capabilities, fetchCart, fetchOrders, healthy, UNREACHABLE } from "../lib/api";
+import { api, capabilities, fetchCart, fetchOrders, fetchProducts, healthy, UNREACHABLE } from "../lib/api";
 import type { CartPayload, Order, ProductsPayload } from "../lib/types";
 import { ProductCards } from "./components/ProductCards";
 import { CartPanel } from "./components/CartPanel";
@@ -15,9 +15,12 @@ export default function StorefrontPage() {
     "checking",
   );
   const [stablecoinAvailable, setStablecoinAvailable] = useState(false);
+  const [cardAvailable, setCardAvailable] = useState(false);
   const [brand, setBrand] = useState("ACME Supply");
   const [directCheckoutAvailable, setDirectCheckoutAvailable] = useState(false);
   const [cart, setCart] = useState<CartPayload | null>(null);
+  // What the store sells, listed by the page itself so a bag can be filled with no assistant.
+  const [catalog, setCatalog] = useState<ProductsPayload | null>(null);
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [input, setInput] = useState("");
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -32,6 +35,7 @@ export default function StorefrontPage() {
         if (!cancelled) {
           setAssistant(caps?.assistant ?? "unconfigured");
           setStablecoinAvailable(caps?.stablecoin_checkout === "available");
+          setCardAvailable(caps?.card_checkout === "available");
           if (caps?.brand_name) {
             setBrand(caps.brand_name);
             document.title = `${caps.brand_name}`;
@@ -60,11 +64,30 @@ export default function StorefrontPage() {
       if (next) setOrders(next.orders);
     });
   }, []);
+  // Stock changes as bags fill and orders are placed, so the listing is read again
+  // after each, not once per visit.
+  const refreshCatalog = useCallback(() => {
+    fetchProducts().then((next) => {
+      if (next) setCatalog(next);
+    });
+  }, []);
+  const onAdded = useCallback(
+    (next: unknown) => {
+      setCart(next as CartPayload);
+      refreshCatalog();
+    },
+    [refreshCatalog],
+  );
+  const onPlaced = useCallback(() => {
+    refreshOrders();
+    refreshCatalog();
+  }, [refreshCatalog, refreshOrders]);
   useEffect(() => {
     if (!session.sessionId) return;
     refreshCart();
     refreshOrders();
-  }, [refreshCart, refreshOrders, session.sessionId]);
+    refreshCatalog();
+  }, [refreshCart, refreshCatalog, refreshOrders, session.sessionId]);
 
   const turn = useAgentTurn(api, {
     sessionId: reachable ? session.sessionId : null,
@@ -103,9 +126,10 @@ export default function StorefrontPage() {
         cart={cart}
         busy={turn.busy}
         stablecoinAvailable={stablecoinAvailable}
+        cardAvailable={cardAvailable}
         directCheckoutAvailable={directCheckoutAvailable}
         sessionId={session.sessionId}
-        onPlaced={refreshOrders}
+        onPlaced={onPlaced}
       />
       <OrdersPanel orders={orders} />
     </div>
@@ -129,9 +153,14 @@ export default function StorefrontPage() {
             <p>
               The store itself is real: the bag and order history to the right came from actual
               writes through the engine, including anything a keyless tour run placed. Nothing
-              here is a mock.
+              here is a mock. You can still shop: add anything below to the bag and check out.
             </p>
           </div>
+          {catalog ? (
+            <div className="catalog-browse">
+              <ProductCards payload={catalog} onAdded={onAdded} />
+            </div>
+          ) : null}
         </section>
         {sideCol}
       </main>
@@ -155,6 +184,11 @@ export default function StorefrontPage() {
               <p>Try &ldquo;show me your best hiking boots&rdquo; or &ldquo;what&apos;s in my order history?&rdquo;</p>
             </div>
           ) : null}
+          {turn.items.length === 0 && catalog ? (
+            <div className="catalog-browse">
+              <ProductCards payload={catalog} onAdded={onAdded} />
+            </div>
+          ) : null}
           {turn.items.map((item, index) =>
             item.kind === "user" ? (
               <div className="msg user" key={index}>
@@ -175,7 +209,7 @@ export default function StorefrontPage() {
                       <ProductCards
                         key={si}
                         payload={segment.block.payload as ProductsPayload}
-                        onAdded={(next) => setCart(next as CartPayload)}
+                        onAdded={onAdded}
                       />
                     );
                   }

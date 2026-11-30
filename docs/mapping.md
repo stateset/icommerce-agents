@@ -2,7 +2,7 @@
 
 `engine_backend/` is the only place `commerce-agents`' two backend interfaces
 (`StorefrontBackend`, `MerchantBackend`) meet the StateSet iCommerce engine
-(`stateset-embedded`, installed as a pinned wheel, version `1.28.5`). This file records
+(`stateset-embedded`, installed as a pinned wheel, version `1.40.0`). This file records
 what each read and write actually does, the one place the engine's Python binding is
 read around with raw SQL, the write fallbacks the binding forces, and the pinned vendor
 commit `scripts/check.py` verifies against.
@@ -18,7 +18,7 @@ of this process. The payment and refund tables are created by the transactional,
 recorded `EngineStore._ensure_control_schema` migration before the embedded engine
 opens; later accesses
 reuse `EngineStore._control_connection`, so the WAL pin described below protects these
-short-lived Python SQLite connections too. The engine's Python binding at 1.28.5 does
+short-lived Python SQLite connections too. The engine's Python binding at 1.40.0 does
 not expose its native x402 intent APIs, so this journal is not represented as an engine
 payment. Successful settlement is followed by the same governed `checkout.commit`
 command as ordinary checkout. See `docs/stablecoin-checkout.md`.
@@ -75,8 +75,8 @@ One row per write `engine_backend/apply.py`'s `apply_change` can perform:
 | `PRICE_UPDATE` | direct SQL `UPDATE product_variants SET price = ...` | No | activity-log entry |
 | `INVENTORY_ACTION` (restock, SKU has an inventory item) | `commerce.inventory.adjust` | No | activity-log entry |
 | `INVENTORY_ACTION` (restock, SKU has **no** inventory item) | kernel `inventory.item.create` | **Yes** | sealed receipt |
-| `INVENTORY_ACTION` (pause/activate) | direct SQL `UPDATE products SET status = ...` | No | activity-log entry |
-| `LISTING_UPDATE` | `write_merchandising` custom object; direct SQL for `description` | No | activity-log entry |
+| `INVENTORY_ACTION` (pause/activate) | `Merchandising.paused` custom-object flag; `products.update(status="active")` to publish | No | activity-log entry |
+| `LISTING_UPDATE` | `write_merchandising` custom object; `products.update` for `description` | No | activity-log entry |
 | `PROMOTION` | direct SQL price update(s) + `promotion` custom object | No | activity-log entry |
 | `CAMPAIGN` | `campaign` custom object | No | activity-log entry |
 
@@ -141,8 +141,9 @@ the figure that reaches `product_variants.price` is the one that was staged.
 
 ## The one read-only SQL fallback
 
-`stateset_embedded.Products` (the installed binding, version 1.28.5) exposes `create`,
-`get`, `get_variant_by_sku`, `list`, and `count` — `Commerce::get_variants` exists in the
+`stateset_embedded.Products` (the installed binding, version 1.40.0) exposes `create`,
+`get`, `get_variant_by_sku`, `list`, `count` and `update` (name, slug, description,
+status) — `Commerce::get_variants` exists in the
 Rust crate but is **not bound in Python**. `engine_backend/catalog.py`'s `list_variants`
 reads a product's variant SKUs with one parameterized `SELECT` on
 `EngineStore.readonly_sql()` (a `mode=ro` SQLite connection, not the engine's own
@@ -160,6 +161,16 @@ and the connection's own `mode=ro` guard (see `tests/test_merchant_reads.py`).
 stock reservation but cannot list them, so a cart's pending holds are found with one
 parameterized `SELECT` over `inventory_reservations` joined to `inventory_items`.
 
+`engine_backend/catalog.py`'s `all_products` is another: `products.list()` leaves
+archived products out and takes no option to include them, so their ids are read with one
+parameterized `SELECT` and each is fetched through the bound `products.get`. Nothing
+here archives a product: a merchant's "pause" is the adapter's own flag
+(`Merchandising.paused`), because the engine refuses to unpublish a product that open
+orders or reservations still reference. The read exists for stores repaired from an
+older version, whose pause wrote a status the engine could not read; those rows become
+`archived` on open, and without this read they would disappear from the merchant's own
+view and could not be reactivated.
+
 `scripts/check.py` scans `engine_backend/*.py` for every function whose body reaches
 `readonly_sql()` and fails if `docs/mapping.md` does not name it; `list_variants`,
 `run_query` and `execute_analysis_query` are named above for that reason. It also fails
@@ -168,16 +179,16 @@ is the same drift class one level up.
 
 ## Direct-SQL write fallbacks
 
-The binding exposes no mutator at all for three fields — no `products.update`, no
-variant-price setter, no `products.update_status`. `EngineStore.write_sql` writes them
-with a direct parameterized `UPDATE` on the store's own SQLite file, serialized against
-other direct-SQL writes under one lock key (`"direct_sql"`), with `PRAGMA busy_timeout`
-set so genuine contention waits rather than raising:
+The binding exposes no mutator for one field: a variant's price. `EngineStore.write_sql`
+writes it with a direct parameterized `UPDATE` on the store's own SQLite file, serialized
+against other direct-SQL writes under one lock key (`"direct_sql"`), with `PRAGMA
+busy_timeout` set so genuine contention waits rather than raising:
 
 - `product_variants.price` (price updates, promotions) — always a two-place decimal
   string from `engine_backend/money.py`
-- `products.status` (pause/activate)
-- `products.description` (listing content)
+
+A product's description and status were written the same way until the binding gained
+`products.update` (1.40.0); they now go through it.
 
 `engine_backend/apply.py`'s dispatch functions call it directly (`ctx.store.write_sql`).
 The write lives on the store, not on the merchant backend or its apply dispatch,

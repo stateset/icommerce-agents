@@ -8,6 +8,7 @@ import {
 } from "icommerce-shared";
 import type { ControlResult } from "icommerce-shared";
 import type {
+  CardPayment,
   ReconciliationAssessment,
   ReconciliationDetail,
   StablecoinPayment,
@@ -177,5 +178,30 @@ export async function reconcileStablecoinRefund(
         transaction_hash: transactionHash || null,
       }),
     },
+  );
+}
+
+export async function fetchCardPayments(): Promise<CardPayment[] | null> {
+  const data = await api.get<{ payments: CardPayment[] }>("/card-payments");
+  return data?.payments ?? null;
+}
+
+/** Returns a parked card payment to the shopper in full. */
+export async function refundCardPayment(
+  paymentId: string,
+): Promise<ControlResult<CardPayment>> {
+  return controlRequest<CardPayment>(
+    `/card-payments/${encodeURIComponent(paymentId)}/refund`,
+    { method: "POST", headers: api.headers(true) },
+  );
+}
+
+/** Tries again to place the order behind a parked card payment. */
+export async function retryCardPayment(
+  paymentId: string,
+): Promise<ControlResult<CardPayment>> {
+  return controlRequest<CardPayment>(
+    `/card-payments/${encodeURIComponent(paymentId)}/retry`,
+    { method: "POST", headers: api.headers(true) },
   );
 }
