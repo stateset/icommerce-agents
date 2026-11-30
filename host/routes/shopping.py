@@ -56,6 +56,14 @@ def build_router(ctx: HostContext) -> APIRouter:
         request: CartAddRequest, x_session_id: str | None = Header(default=None)
     ) -> dict[str, Any]:
         session = _bound_shopping_context(x_session_id)
+        # `add_to_cart` is a silent no-op for a SKU the store does not have -- right for
+        # the agent tool, whose provenance gate has already refused an unseen id, and
+        # wrong here, where the caller would get a 200 and an unchanged cart.
+        known = await store.call(lambda c: c.products.get_variant_by_sku(request.product_id))
+        if known is None:
+            raise HTTPException(
+                status_code=404, detail=f"no product with id {request.product_id!r}"
+            )
         cart = await storefront.add_to_cart(session, request.product_id, request.quantity)
         return await _cart_payload(session, cart)
 

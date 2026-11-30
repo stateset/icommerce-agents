@@ -556,3 +556,72 @@ def test_manual_payment_reconciliation_requires_a_dedicated_permission(engine_db
     )
     assert response.status_code == 403
     assert response.json()["detail"] == "payment reconciliation access required"
+
+
+def test_a_cart_for_more_than_the_store_holds_is_not_quoted(engine_db):
+    """Refused before any payment challenge is issued: a shopper should not be able to
+    pay for stock the store does not have."""
+    facilitator = FakeFacilitator()
+    client = _client(engine_db, facilitator)
+    headers = {"X-Session-Id": client.post("/shopping/session").json()["session_id"]}
+    client.post(
+        "/shopping/cart/add", headers=headers, json={"product_id": "STOVE-TRAIL-1", "quantity": 1}
+    )
+
+    quote = client.post(
+        "/shopping/checkout/stablecoin/quote",
+        headers=headers,
+        json={"shipping_address": ADDRESS, "payer_address": PAYER},
+    )
+
+    assert quote.status_code == 409
+    assert quote.json()["detail"]["error_code"] == "cart.insufficient_stock"
+    assert facilitator.verify_calls == 0
+
+
+def test_a_settled_payment_whose_stock_was_taken_goes_to_the_operator_not_an_oversell(
+    engine_db, tmp_path
+):
+    """Stock can go between a quote and its settlement. The money has moved by then, so
+    the choice is an order the store cannot fill or a payment an operator must resolve;
+    this is the second."""
+    from engine_backend.store import EngineStore
+
+    # Read from a throwaway copy of the same seeded template, so no second handle is
+    # open on the file the host is about to use.
+    peek = EngineStore(engine_db("peek.db"))
+    available = int(peek.commerce.inventory.get_stock("TENT-RIDGE-GRN").total_available)
+    assert 1 < available <= 24
+
+    facilitator = FakeFacilitator()
+    client = _client(engine_db, facilitator)
+    headers, quote, _ = _cart_and_quote(client)
+    with sqlite3.connect(tmp_path / "store.db") as connection:
+        orders_before = connection.execute("SELECT count(*) FROM orders").fetchone()[0]
+    # Everything left in stock is taken by someone else while the shopper is signing.
+    # The shopper's own cart holds one, so what is left to take is everything available.
+    other = {"X-Session-Id": client.post("/shopping/session").json()["session_id"]}
+    added = client.post(
+        "/shopping/cart/add",
+        headers=other,
+        json={"product_id": "TENT-RIDGE-GRN", "quantity": available},
+    )
+    assert added.status_code == 200
+    taken = client.post("/shopping/checkout", headers=other)
+    assert taken.status_code == 200, taken.text
+
+    response = client.post(
+        f"/shopping/checkout/stablecoin/{quote['paymentId']}",
+        headers={**headers, "PAYMENT-SIGNATURE": _signature(quote)},
+        json={"quote_digest": quote["quoteDigest"]},
+    )
+
+    assert response.status_code != 200
+    assert facilitator.settle_calls == 1
+    merchant = {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
+    queue = client.get("/merchant/stablecoin-payments", headers=merchant).json()["payments"]
+    payment = next(item for item in queue if item["payment_id"] == quote["paymentId"])
+    assert payment["state"] == "reconciliation_required"
+    with sqlite3.connect(tmp_path / "store.db") as connection:
+        orders_after = connection.execute("SELECT count(*) FROM orders").fetchone()[0]
+    assert orders_after == orders_before + 1  # the other shopper's order, and no more

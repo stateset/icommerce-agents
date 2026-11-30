@@ -57,6 +57,11 @@ def build_router(ctx: HostContext) -> APIRouter:
         snapshot = await _cart_payment_snapshot(session, cart_id)
         if not snapshot["items"] or snapshot["grand_total_exact"] is None:
             raise HTTPException(status_code=409, detail="cart is empty")
+        # Before any challenge is issued: nobody should be asked to pay for stock the
+        # store does not hold. Stock can still be taken between this quote and its
+        # settlement; the commit behind a settled payment checks again and parks the
+        # payment for operator reconciliation rather than oversell.
+        await ctx.require_stock(cart_id)
         customer = await store.call(lambda c: c.customers.get(binding.subject_id))
         shipping = request.shipping_address.model_dump(mode="json")
         try:

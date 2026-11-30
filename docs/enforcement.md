@@ -123,6 +123,23 @@ Host-issued checkout and refund commands also carry the validated `X-Request-Id`
 their kernel-envelope `correlation_id`. That joins request logs to the engine command
 without putting a session id, bearer token, customer id, or request body into logs.
 
+## Stock at checkout is the host's check, not the engine's
+
+`checkout.commit` allocates stock without looking at how much there is, and
+`carts.reserve_inventory` in the binding leaves the ledger untouched, so neither stops
+an order for more than the store holds. `HostContext.commit_cart` — the one path both
+the demo checkout and a settled stablecoin payment go through — therefore compares each
+cart line with `inventory.get_stock` and refuses with 409 `cart.insufficient_stock`
+(`tests/test_checkout_stock.py`). The check and the commit are one step under
+`EngineStorefront.inventory_commit`, an in-process lock plus an OS file lock, so two
+carts racing for the last units cannot both complete, on one worker or several.
+
+Three limits. It is not a reservation: nothing is held for a cart before checkout, so
+stock can be gone when a shopper clicks. A stablecoin quote is refused on the same
+check before a challenge is issued, but stock can still go between quote and
+settlement; that payment is then parked in `reconciliation_required` for an operator
+rather than committed. And a SKU with no inventory item is untracked and not checked.
+
 ## Two things the binding does not expose, and why the workaround is sound
 
 The installed `stateset-embedded` binding (1.28.5) exposes no mutator for variant

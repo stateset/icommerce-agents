@@ -30,7 +30,7 @@ from engine_backend.merchant import EngineMerchant
 from engine_backend.stablecoins import StablecoinConfig, StablecoinPayments
 from engine_backend.staging import load_evidence
 from engine_backend.store import EngineStore
-from engine_backend.storefront import EngineStorefront
+from engine_backend.storefront import EngineStorefront, InventoryCommitBusy
 
 from .auth import Authenticator, Identity
 from .metrics import HostMetrics
@@ -147,12 +147,21 @@ class HostContext:
             c.carts.set_shipping_address(cart_id, address)
 
         await self.store.write(session_id, set_address)
-        receipt = await self.kernel.execute(
-            "checkout.commit",
-            {"cart_id": cart_id},
-            idempotency_key=f"checkout-{cart_id}",
-            correlation_id=correlation_id,
-        )
+        # `checkout.commit` allocates stock without checking it, and the engine's cart
+        # reservation call does not touch the ledger, so the check is the host's. It
+        # runs with the commit as one step: the commit is what takes the stock, and two
+        # carts checking before either commits would both pass.
+        try:
+            async with self.storefront.inventory_commit():
+                await self.require_stock(cart_id)
+                receipt = await self.kernel.execute(
+                    "checkout.commit",
+                    {"cart_id": cart_id},
+                    idempotency_key=f"checkout-{cart_id}",
+                    correlation_id=correlation_id,
+                )
+        except InventoryCommitBusy as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
         self.metrics.kernel_command("checkout.commit", receipt.status or "unknown")
         if not receipt.ok:
             raise HTTPException(
@@ -164,6 +173,21 @@ class HostContext:
             "order_number": result.get("order_number"),
             "receipt": receipt.model_dump(mode="json"),
         }
+
+    async def require_stock(self, cart_id: str) -> None:
+        """409 ``cart.insufficient_stock`` when a cart line exceeds tracked stock."""
+        short = await self.storefront.stock_shortfalls(cart_id)
+        if short:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error_code": "cart.insufficient_stock",
+                    "error_message": "; ".join(
+                        f"{sku}: {wanted} in the cart, {available} available"
+                        for sku, wanted, available in short
+                    ),
+                },
+            )
 
     async def complete_settled_payment(
         self,

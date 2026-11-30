@@ -536,4 +536,23 @@ class EngineMerchant(MerchantBackend):
         change_id: str,
         actor_kind: ActorKind = ActorKind.OPERATOR,
     ) -> StagedChange:
-        return await staging.discard(self.store, change_id, session.operator, actor_kind)
+        # The same two guards `apply_change` holds: a discard that read `STAGED` while
+        # an apply was mid-write would otherwise report success for a change that went
+        # live. And a change whose apply already wrote live state is the reconciliation
+        # route's to close, not this one's -- discarding it here would record "nothing
+        # happened" over a write that did.
+        try:
+            with self.store.merchant_operation(change_id):
+                async with self.store.serialized(f"apply:{change_id}"):
+                    control = self.store.approvals.record_for(change_id)
+                    state = control["state"] if control is not None else None
+                    if state in ("applying", "reconciliation_required"):
+                        raise ChangeNotApplicable(
+                            f"change {change_id} has an unfinished apply and requires "
+                            "operator reconciliation, not a discard"
+                        )
+                    return await staging.discard(
+                        self.store, change_id, session.operator, actor_kind
+                    )
+        except MerchantOperationBusy as error:
+            raise ChangeNotApplicable(str(error)) from error
