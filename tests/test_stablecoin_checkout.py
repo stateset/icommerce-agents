@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import sqlite3
@@ -579,12 +580,8 @@ def test_a_cart_for_more_than_the_store_holds_is_not_quoted(engine_db):
     assert facilitator.verify_calls == 0
 
 
-def test_a_settled_payment_whose_stock_was_taken_goes_to_the_operator_not_an_oversell(
-    engine_db, tmp_path
-):
-    """Stock can go between a quote and its settlement. The money has moved by then, so
-    the choice is an order the store cannot fill or a payment an operator must resolve;
-    this is the second."""
+def _settle_after_the_stock_was_taken(engine_db, tmp_path):
+    """A shopper is quoted for one tent; someone else buys every tent; the shopper pays."""
     from engine_backend.store import EngineStore
 
     # Read from a throwaway copy of the same seeded template, so no second handle is
@@ -616,12 +613,98 @@ def test_a_settled_payment_whose_stock_was_taken_goes_to_the_operator_not_an_ove
         json={"quote_digest": quote["quoteDigest"]},
     )
 
+    return client, facilitator, headers, quote, response, orders_before
+
+
+def _payment_state(client: TestClient, merchant: dict[str, str], payment_id: str) -> str:
+    queue = client.get("/merchant/stablecoin-payments", headers=merchant).json()["payments"]
+    return next(item for item in queue if item["payment_id"] == payment_id)["state"]
+
+
+def _order_count(tmp_path) -> int:
+    with sqlite3.connect(tmp_path / "store.db") as connection:
+        return connection.execute("SELECT count(*) FROM orders").fetchone()[0]
+
+
+def test_a_settled_payment_whose_stock_was_taken_goes_to_the_operator_not_an_oversell(
+    engine_db, tmp_path
+):
+    """Stock can go between a quote and its settlement. The money has moved by then, so
+    the choice is an order the store cannot fill or a payment an operator must resolve;
+    this is the second."""
+    client, facilitator, _, quote, response, orders_before = _settle_after_the_stock_was_taken(
+        engine_db, tmp_path
+    )
+
     assert response.status_code != 200
     assert facilitator.settle_calls == 1
     merchant = {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
-    queue = client.get("/merchant/stablecoin-payments", headers=merchant).json()["payments"]
-    payment = next(item for item in queue if item["payment_id"] == quote["paymentId"])
-    assert payment["state"] == "reconciliation_required"
-    with sqlite3.connect(tmp_path / "store.db") as connection:
-        orders_after = connection.execute("SELECT count(*) FROM orders").fetchone()[0]
-    assert orders_after == orders_before + 1  # the other shopper's order, and no more
+    assert _payment_state(client, merchant, quote["paymentId"]) == "reconciliation_required"
+    assert _order_count(tmp_path) == orders_before + 1  # the other shopper's order only
+
+
+def test_reconciliation_does_not_complete_a_cart_that_changed_after_it_was_paid_for(
+    engine_db, tmp_path
+):
+    """A parked payment still points at a live cart the shopper can edit. Reconciling it
+    must not turn a payment for one thing into an order for another."""
+    client, _, headers, quote, _, orders_before = _settle_after_the_stock_was_taken(
+        engine_db, tmp_path
+    )
+    # The shopper swaps the tent they paid for, which is gone, for one that is in stock.
+    # Removal has no HTTP route; it is the shopping agent's `remove_from_cart` tool.
+    context = client.app.state.context
+    session = context.bound_shopping_context(headers["X-Session-Id"])
+    asyncio.run(context.storefront.remove_from_cart(session, "TENT-RIDGE-GRN"))
+    swapped = client.post(
+        "/shopping/cart/add",
+        headers=headers,
+        json={"product_id": "TENT-RIDGE-TAN", "quantity": 1},
+    )
+    assert swapped.status_code == 200
+    assert [item["product_id"] for item in swapped.json()["items"]] == ["TENT-RIDGE-TAN"]
+
+    merchant = {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
+    reconciled = client.post(
+        f"/merchant/stablecoin-payments/{quote['paymentId']}/reconcile",
+        headers=merchant,
+        json={"resolution": "confirmed_settled", "note": "Verified against Base RPC."},
+    )
+
+    assert reconciled.status_code != 200
+    assert _payment_state(client, merchant, quote["paymentId"]) == "reconciliation_required"
+    assert _order_count(tmp_path) == orders_before + 1  # still only the other shopper's
+
+
+def test_a_parked_payment_whose_cart_is_unchanged_still_completes_on_reconciliation(engine_db):
+    """The paid-cart check must not refuse the cart it was quoted for: an earlier
+    attempt has already written the shipping address onto it."""
+    facilitator = FakeFacilitator()
+    client = _client(engine_db, facilitator)
+    headers, quote, _ = _cart_and_quote(client)
+    kernel = client.app.state.context.kernel
+    execute = kernel.execute
+
+    async def fail_once(*args, **kwargs):
+        kernel.execute = execute
+        raise RuntimeError("kernel unavailable")
+
+    kernel.execute = fail_once
+    failed = client.post(
+        f"/shopping/checkout/stablecoin/{quote['paymentId']}",
+        headers={**headers, "PAYMENT-SIGNATURE": _signature(quote)},
+        json={"quote_digest": quote["quoteDigest"]},
+    )
+    assert failed.status_code != 200
+    merchant = {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
+    assert _payment_state(client, merchant, quote["paymentId"]) == "reconciliation_required"
+
+    reconciled = client.post(
+        f"/merchant/stablecoin-payments/{quote['paymentId']}/reconcile",
+        headers=merchant,
+        json={"resolution": "confirmed_settled", "note": "Verified against Base RPC."},
+    )
+
+    assert reconciled.status_code == 200, reconciled.text
+    assert reconciled.json()["state"] == "completed"
+    assert facilitator.settle_calls == 1

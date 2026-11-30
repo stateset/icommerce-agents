@@ -132,13 +132,20 @@ the demo checkout and a settled stablecoin payment go through — therefore comp
 cart line with `inventory.get_stock` and refuses with 409 `cart.insufficient_stock`
 (`tests/test_checkout_stock.py`). The check and the commit are one step under
 `EngineStorefront.inventory_commit`, an in-process lock plus an OS file lock, so two
-carts racing for the last units cannot both complete, on one worker or several.
+carts racing for the last units cannot both complete, on one worker or several. The cart
+itself is held still by `EngineStorefront.cart_guard`, which every cart edit also takes,
+so an edit cannot land between the check and the commit and be committed unchecked.
 
 Three limits. It is not a reservation: nothing is held for a cart before checkout, so
 stock can be gone when a shopper clicks. A stablecoin quote is refused on the same
 check before a challenge is issued, but stock can still go between quote and
 settlement; that payment is then parked in `reconciliation_required` for an operator
-rather than committed. And a SKU with no inventory item is untracked and not checked.
+rather than committed. A retry of a parked payment commits only the cart it was quoted
+for: `require_paid_cart` compares the live cart with the quote's cart digest under the
+same guards, so a cart edited after payment is refused, not ordered. There is not yet a
+way to refund a settled payment that never became an order; that payment stays parked
+until stock returns or it is resolved outside the product. And a SKU with no inventory
+item is untracked and not checked.
 
 ## Two things the binding does not expose, and why the workaround is sound
 

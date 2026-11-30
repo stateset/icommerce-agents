@@ -27,7 +27,12 @@ from stateset_embedded import CartAddress
 
 from engine_backend.kernel import KernelClient
 from engine_backend.merchant import EngineMerchant
-from engine_backend.stablecoins import StablecoinConfig, StablecoinPayments
+from engine_backend.stablecoins import (
+    PaymentConflict,
+    StablecoinConfig,
+    StablecoinPayments,
+    digest,
+)
 from engine_backend.staging import load_evidence
 from engine_backend.store import EngineStore
 from engine_backend.storefront import EngineStorefront, InventoryCommitBusy
@@ -140,19 +145,28 @@ class HostContext:
         cart_id: str,
         address: CartAddress,
         correlation_id: str,
+        paid_cart_digest: str | None = None,
     ) -> dict[str, Any]:
-        """The one path that completes an order: ``checkout.commit`` in the kernel."""
+        """The one path that completes an order: ``checkout.commit`` in the kernel.
+
+        ``paid_cart_digest`` is the cart digest a settled payment was quoted against;
+        when given, the cart must still be that cart at the moment it is committed.
+        """
 
         def set_address(c: Any) -> None:
             c.carts.set_shipping_address(cart_id, address)
 
-        await self.store.write(session_id, set_address)
         # `checkout.commit` allocates stock without checking it, and the engine's cart
         # reservation call does not touch the ledger, so the check is the host's. It
         # runs with the commit as one step: the commit is what takes the stock, and two
-        # carts checking before either commits would both pass.
+        # carts checking before either commits would both pass. The cart is held still
+        # for the same reason -- an edit between the check and the commit would be
+        # committed unchecked, and for a paid cart would be an order nobody paid for.
         try:
-            async with self.storefront.inventory_commit():
+            async with self.storefront.inventory_commit(), self.storefront.cart_guard(cart_id):
+                if paid_cart_digest is not None:
+                    await self.require_paid_cart(session_id, cart_id, paid_cart_digest)
+                await self.store.write(session_id, set_address)
                 await self.require_stock(cart_id)
                 receipt = await self.kernel.execute(
                     "checkout.commit",
@@ -173,6 +187,20 @@ class HostContext:
             "order_number": result.get("order_number"),
             "receipt": receipt.model_dump(mode="json"),
         }
+
+    async def require_paid_cart(self, session_id: str, cart_id: str, paid_digest: str) -> None:
+        """Refuse to commit a cart that is no longer the one a payment was quoted for.
+
+        Settlement compares these before money moves, but a payment that is parked
+        after settlement leaves a live cart behind, and a retry must not commit
+        whatever that cart has since become.
+        """
+        binding = self.store.binding(session_id)
+        session = ShoppingSessionContext(session_id=session_id, user_id=binding.subject_id)
+        if self.storefront.session_cart_id(session_id) != cart_id:
+            raise PaymentConflict("paid cart is no longer attached to its session")
+        if digest(await self.cart_payment_snapshot(session, cart_id)) != paid_digest:
+            raise PaymentConflict("cart changed after it was paid for")
 
     async def require_stock(self, cart_id: str) -> None:
         """409 ``cart.insufficient_stock`` when a cart line exceeds tracked stock."""
@@ -223,6 +251,7 @@ class HostContext:
                 cart_id=payment["cart_id"],
                 address=build_cart_address(customer.email, **address_data),
                 correlation_id=correlation_id,
+                paid_cart_digest=payment["cart_digest"],
             )
             payment = await self.stablecoin_payments.transition(
                 payment_id,

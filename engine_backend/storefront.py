@@ -135,7 +135,7 @@ def to_family(
 
 
 class InventoryCommitBusy(RuntimeError):
-    """Another worker held the inventory commit guard for longer than a caller waits."""
+    """Another worker held the inventory or a cart guard for longer than a caller waits."""
 
 
 class EngineStorefront(StorefrontBackend):
@@ -297,13 +297,31 @@ class EngineStorefront(StorefrontBackend):
         caller that cannot get it within ``wait_seconds`` gets
         :class:`InventoryCommitBusy` rather than committing unguarded.
         """
-        async with self.store.serialized("inventory-commit"):
+        async with self._guarded("inventory-commit", "inventory", wait_seconds):
+            yield
+
+    @asynccontextmanager
+    async def cart_guard(self, cart_id: str, *, wait_seconds: float = 10.0) -> AsyncIterator[None]:
+        """Hold one cart still: every edit takes this, and so does its checkout.
+
+        The stock check reads the cart and ``checkout.commit`` reads it again, so an
+        edit landing between the two would be committed unchecked. Edits arrive from
+        the host's routes and from the agent's tools in an MCP process, which is why
+        this is a file lock and not only an in-process one. Checkout takes it inside
+        :meth:`inventory_commit`; edits take it alone, so the order never inverts.
+        """
+        async with self._guarded(f"cart:{cart_id}", "cart", wait_seconds):
+            yield
+
+    @asynccontextmanager
+    async def _guarded(self, key: str, role: str, wait_seconds: float) -> AsyncIterator[None]:
+        async with self.store.serialized(key):
             owner = uuid4().hex
             loop = asyncio.get_running_loop()
             deadline = loop.time() + wait_seconds
-            while not self._commit_locks.acquire("inventory", "inventory-commit", owner):
+            while not self._commit_locks.acquire(key, role, owner):
                 if loop.time() >= deadline:
-                    raise InventoryCommitBusy("inventory is being committed by another worker")
+                    raise InventoryCommitBusy(f"{role} is held by another worker")
                 await asyncio.sleep(0.02)
             try:
                 yield
@@ -384,7 +402,8 @@ class EngineStorefront(StorefrontBackend):
                 ),
             )
 
-        await self.store.write(session.session_id, body)
+        async with self.cart_guard(cart_id):
+            await self.store.write(session.session_id, body)
         return await self._to_cart(cart_id)
 
     async def update_cart_item(
@@ -400,7 +419,8 @@ class EngineStorefront(StorefrontBackend):
                 existing.id, quantity=min(max(1, quantity), self.max_quantity_per_item)
             )
 
-        await self.store.write(session.session_id, body)
+        async with self.cart_guard(cart_id):
+            await self.store.write(session.session_id, body)
         return await self._to_cart(cart_id)
 
     async def remove_from_cart(self, session: ShoppingSessionContext, product_id: str) -> Cart:
@@ -412,7 +432,8 @@ class EngineStorefront(StorefrontBackend):
                 return
             c.carts.remove_item(existing.id)
 
-        await self.store.write(session.session_id, body)
+        async with self.cart_guard(cart_id):
+            await self.store.write(session.session_id, body)
         return await self._to_cart(cart_id)
 
     # -- Customer context ---------------------------------------------------------

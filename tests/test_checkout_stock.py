@@ -88,6 +88,41 @@ async def test_two_checkouts_racing_for_the_last_units_cannot_both_complete(engi
     assert sorted(r.status_code for r in responses) == [200, 409]
 
 
+async def test_a_cart_edit_cannot_land_between_the_stock_check_and_the_commit(engine_db):
+    """The check reads the cart and the commit reads it again. An add that lands in
+    between would be committed without ever having been checked."""
+    app = create_app(engine_db("store.db"))
+    storefront = app.state.context.storefront
+    checked, release = asyncio.Event(), asyncio.Event()
+    original = storefront.stock_shortfalls
+
+    async def paused_after_checking(cart_id):
+        shortfalls = await original(cart_id)
+        checked.set()
+        await release.wait()
+        return shortfalls
+
+    storefront.stock_shortfalls = paused_after_checking
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://host") as c,
+    ):
+        headers = {"X-Session-Id": (await c.post("/shopping/session")).json()["session_id"]}
+        add = {"product_id": LOW_STOCK_SKU, "quantity": 3}
+        await c.post("/shopping/cart/add", json=add, headers=headers)
+        checkout = asyncio.create_task(c.post("/shopping/checkout", headers=headers))
+        await asyncio.wait_for(checked.wait(), 5)
+        edit = asyncio.create_task(c.post("/shopping/cart/add", json=add, headers=headers))
+        await asyncio.sleep(0.3)
+        edit_landed_mid_checkout = edit.done()
+        release.set()
+        response = await checkout
+        await edit
+
+    assert not edit_landed_mid_checkout
+    assert response.status_code == 200
+
+
 def test_adding_a_product_the_store_does_not_have_is_a_404(engine_db):
     c = client(engine_db)
     headers = _shopper(c)
