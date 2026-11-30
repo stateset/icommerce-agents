@@ -79,7 +79,9 @@ async def list_variants(store: EngineStore, product_id: str) -> list[ProductVari
 
     def body(_c: Commerce) -> list[ProductVariant]:
         cursor = store.readonly_sql().execute(
-            "SELECT sku FROM product_variants WHERE product_id = ? ORDER BY sku", (product_id,)
+            # active variants only, as the engine's own (unbound) `get_variants` returns
+            "SELECT sku FROM product_variants WHERE product_id = ? AND is_active = 1 ORDER BY sku",
+            (product_id,),
         )
         skus = [row["sku"] for row in cursor.fetchall()]
         return [v for v in (store.commerce.products.get_variant_by_sku(s) for s in skus) if v]
