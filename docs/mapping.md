@@ -146,14 +146,19 @@ the figure that reaches `product_variants.price` is the one that was staged.
 Rust crate but is **not bound in Python**. `engine_backend/catalog.py`'s `list_variants`
 reads a product's variant SKUs with one parameterized `SELECT` on
 `EngineStore.readonly_sql()` (a `mode=ro` SQLite connection, not the engine's own
-handle) and resolves each SKU back through the bound `get_variant_by_sku`. This is the
-only read this backend performs outside the Python binding.
+handle) and resolves each SKU back through the bound `get_variant_by_sku`. This is one
+of two reads this backend performs because a binding method is missing; the other is
+`_holds`, below.
 
 `engine_backend/analysis.py`'s `run_query` — which `EngineMerchant.execute_analysis_query`
 delegates to — also reads through `store.readonly_sql()`, but it is not a fallback for a
 missing binding method: it is the deliberate `SELECT`-only, row-capped analysis surface
 `get_analysis_schema` describes, gated by both a statement heuristic (`check_statement`)
 and the connection's own `mode=ro` guard (see `tests/test_merchant_reads.py`).
+
+`EngineStorefront._holds` is the third: the binding can `reserve`, release and confirm a
+stock reservation but cannot list them, so a cart's pending holds are found with one
+parameterized `SELECT` over `inventory_reservations` joined to `inventory_items`.
 
 `scripts/check.py` scans `engine_backend/*.py` for every function whose body reaches
 `readonly_sql()` and fails if `docs/mapping.md` does not name it; `list_variants`,

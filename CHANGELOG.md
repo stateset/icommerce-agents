@@ -5,6 +5,14 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+### Added
+
+- A cart holds the stock in it. Each cart edit reserves the cart's units in the engine
+  for `ICOMMERCE_CART_HOLD_SECONDS` (default 1800, 0 disables), so they cannot be bought
+  from under a shopper between adding to the bag and paying, including while a
+  stablecoin payment is being signed. Holds are best effort, lapse on their timer, and
+  are released just before the cart's own checkout commit.
+
 ## [0.13.0] - 2026-11-30
 
 ### Added

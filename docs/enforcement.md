@@ -136,10 +136,20 @@ carts racing for the last units cannot both complete, on one worker or several. 
 itself is held still by `EngineStorefront.cart_guard`, which every cart edit also takes,
 so an edit cannot land between the check and the commit and be committed unchecked.
 
-Three limits. It is not a reservation: nothing is held for a cart before checkout, so
-stock can be gone when a shopper clicks. A stablecoin quote is refused on the same
-check before a challenge is issued, but stock can still go between quote and
-settlement; that payment is then parked in `reconciliation_required` for an operator
+A cart also holds the stock in it. Every cart edit replaces the cart's holds with one
+`inventory.reserve` per line (`EngineStorefront._hold_cart`), which takes the units out
+of what is available to everyone else for `ICOMMERCE_CART_HOLD_SECONDS` (default 1800;
+0 turns holds off). The engine refuses a reservation for more than is free, so a hold is
+best effort: a line that cannot be held stays in the cart and is refused at checkout.
+Two things the engine leaves to the host are done here: a hold past its expiry is
+released the next time any cart is held or checked, and a cart's own hold is released
+just before its commit, because `checkout.commit` allocates the order's units on top of
+it; if no order results, the hold is put back.
+
+Three limits. A hold lasts only as long as its timer, so stock can still be gone when a
+shopper returns to an old cart. A stablecoin quote is refused on the same check before a
+challenge is issued, and the cart's hold normally keeps its stock through settlement;
+if the hold has lapsed and the stock has gone, that payment is then parked in `reconciliation_required` for an operator
 rather than committed. A retry of a parked payment commits only the cart it was quoted
 for: `require_paid_cart` compares the live cart with the quote's cart digest under the
 same guards, so a cart edited after payment is refused, not ordered. When the order will

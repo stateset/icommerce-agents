@@ -163,17 +163,26 @@ class HostContext:
         # for the same reason -- an edit between the check and the commit would be
         # committed unchecked, and for a paid cart would be an order nobody paid for.
         try:
-            async with self.storefront.inventory_commit(), self.storefront.cart_guard(cart_id):
-                if paid_cart_digest is not None:
-                    await self.require_paid_cart(session_id, cart_id, paid_cart_digest)
-                await self.store.write(session_id, set_address)
-                await self.require_stock(cart_id)
-                receipt = await self.kernel.execute(
-                    "checkout.commit",
-                    {"cart_id": cart_id},
-                    idempotency_key=f"checkout-{cart_id}",
-                    correlation_id=correlation_id,
-                )
+            async with self.storefront.cart_guard(cart_id), self.storefront.inventory_commit():
+                # The commit allocates the order's units itself, so the cart's own hold
+                # on them comes off first -- and goes back on if no order results.
+                await self.storefront.release_cart_holds(cart_id)
+                committed = False
+                try:
+                    if paid_cart_digest is not None:
+                        await self.require_paid_cart(session_id, cart_id, paid_cart_digest)
+                    await self.store.write(session_id, set_address)
+                    await self.require_stock(cart_id)
+                    receipt = await self.kernel.execute(
+                        "checkout.commit",
+                        {"cart_id": cart_id},
+                        idempotency_key=f"checkout-{cart_id}",
+                        correlation_id=correlation_id,
+                    )
+                    committed = receipt.ok
+                finally:
+                    if not committed:
+                        await self.storefront.restore_cart_holds(cart_id)
         except InventoryCommitBusy as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
         self.metrics.kernel_command("checkout.commit", receipt.status or "unknown")
