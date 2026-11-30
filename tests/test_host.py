@@ -345,6 +345,7 @@ def test_capabilities_reports_presence_never_validity(engine_db, monkeypatch):
         "assistant": "unconfigured",
         "stablecoin_checkout": "disabled",
         "stablecoin_refunds": "disabled",
+        "card_checkout": "disabled",
         "direct_checkout": "available",
         "brand_name": "ACME Supply",
     }

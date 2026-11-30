@@ -15,6 +15,7 @@ export default function StorefrontPage() {
     "checking",
   );
   const [stablecoinAvailable, setStablecoinAvailable] = useState(false);
+  const [cardAvailable, setCardAvailable] = useState(false);
   const [brand, setBrand] = useState("ACME Supply");
   const [directCheckoutAvailable, setDirectCheckoutAvailable] = useState(false);
   const [cart, setCart] = useState<CartPayload | null>(null);
@@ -34,6 +35,7 @@ export default function StorefrontPage() {
         if (!cancelled) {
           setAssistant(caps?.assistant ?? "unconfigured");
           setStablecoinAvailable(caps?.stablecoin_checkout === "available");
+          setCardAvailable(caps?.card_checkout === "available");
           if (caps?.brand_name) {
             setBrand(caps.brand_name);
             document.title = `${caps.brand_name}`;
@@ -108,6 +110,7 @@ export default function StorefrontPage() {
         cart={cart}
         busy={turn.busy}
         stablecoinAvailable={stablecoinAvailable}
+        cardAvailable={cardAvailable}
         directCheckoutAvailable={directCheckoutAvailable}
         sessionId={session.sessionId}
         onPlaced={refreshOrders}

@@ -123,3 +123,14 @@ export interface StablecoinRefundPreview {
   network: string;
   proposal_digest: string;
 }
+
+/** A card payment as the operator sees it. */
+export interface CardPayment {
+  payment_id: string;
+  state: string;
+  amount: string;
+  currency: string;
+  order_number: string | null;
+  refundable: boolean;
+  last_error: string | null;
+}

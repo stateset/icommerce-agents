@@ -25,6 +25,7 @@ from shopping_agent.types import ShoppingSessionContext, ShoppingSessionState
 from shopping_agent_runtime import ShoppingAgent
 from stateset_embedded import CartAddress
 
+from engine_backend.cards import CardConfig, CardPayments
 from engine_backend.kernel import KernelClient
 from engine_backend.merchant import EngineMerchant
 from engine_backend.stablecoins import (
@@ -59,6 +60,8 @@ class HostContext:
     authenticator: Authenticator
     stablecoin_config: StablecoinConfig
     stablecoin_payments: StablecoinPayments
+    card_config: CardConfig
+    card_payments: CardPayments
     anthropic_client: Any
     shopping_agent: ShoppingAgent
     merchant_agent: MerchantAgent
@@ -298,6 +301,64 @@ class HostContext:
             )
             raise
         return payment, checkout_result
+
+    async def complete_card_payment(
+        self, payment_id: str, *, correlation_id: str
+    ) -> dict[str, Any]:
+        """Commit the cart behind a card payment the provider has reported as paid.
+
+        ``paid`` (or, for an operator's retry, ``paid_unfulfilled``) moves to
+        ``committing`` and then ``completed``. If the host is momentarily too busy to
+        commit, the payment goes back to ``paid`` and the 503 propagates, so the
+        provider's webhook is retried. Any other failure -- the stock went, the cart
+        changed, the session is gone -- parks it in ``paid_unfulfilled`` with the
+        reason, for the operator to refund or retry, and returns that record. Money is
+        never left in ``committing`` and never becomes an order it was not paid for.
+        """
+        payment = await self.card_payments.transition(
+            payment_id, {"paid", "paid_unfulfilled"}, "committing"
+        )
+        try:
+            address_data = json.loads(payment["shipping_address_json"])
+            customer_id = payment["customer_id"]
+            customer = await self.store.call(lambda c: c.customers.get(customer_id))
+            if customer is None:
+                raise RuntimeError("payment customer no longer exists")
+            checkout_result = await self.commit_cart(
+                session_id=payment["session_id"],
+                cart_id=payment["cart_id"],
+                address=build_cart_address(customer.email, **address_data),
+                correlation_id=correlation_id,
+                paid_cart_digest=payment["cart_digest"],
+            )
+        except HTTPException as error:
+            if error.status_code == 503:
+                await self.card_payments.transition(payment_id, {"committing"}, "paid")
+                raise
+            return await self._park_card_payment(payment_id, error.detail)
+        except Exception as error:
+            return await self._park_card_payment(payment_id, error)
+        return await self.card_payments.transition(
+            payment_id,
+            {"committing"},
+            "completed",
+            order_number=checkout_result["order_number"],
+            checkout_receipt_json=json.dumps(
+                checkout_result["receipt"], sort_keys=True, separators=(",", ":")
+            ),
+            last_error=None,
+        )
+
+    async def _park_card_payment(self, payment_id: str, reason: Any) -> dict[str, Any]:
+        if isinstance(reason, dict):
+            reason = reason.get("error_message") or reason.get("error_code") or reason
+        logger.warning("card payment %s paid but not fulfilled: %s", payment_id, reason)
+        return await self.card_payments.transition(
+            payment_id,
+            {"committing"},
+            "paid_unfulfilled",
+            last_error=f"paid but not ordered: {reason}"[:500],
+        )
 
     # -- Chat turns -----------------------------------------------------------------
 

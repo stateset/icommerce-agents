@@ -9,6 +9,7 @@ import {
 } from "../../lib/api";
 import type { ReconciliationDetail, StagedChange } from "../../lib/types";
 import { Evidence } from "./Evidence";
+import { CardPayments } from "./CardPayments";
 import { StablecoinPayments } from "./StablecoinPayments";
 
 function formatValue(value: unknown): string {
@@ -21,12 +22,14 @@ export function ChangesPanel({
   onRefresh,
   stablecoinAvailable = false,
   stablecoinRefundsAvailable = false,
+  cardAvailable = false,
   sessionId = null,
 }: {
   changes: Record<string, StagedChange>;
   onRefresh: () => Promise<void>;
   stablecoinAvailable?: boolean;
   stablecoinRefundsAvailable?: boolean;
+  cardAvailable?: boolean;
   sessionId?: string | null;
 }) {
   const [approving, setApproving] = useState<string | null>(null);
@@ -140,6 +143,7 @@ export function ChangesPanel({
         refundsEnabled={stablecoinRefundsAvailable}
         sessionId={sessionId}
       />
+      <CardPayments enabled={cardAvailable} sessionId={sessionId} />
       {list.length === 0 ? (
         <div className="changes-empty">
           Nothing staged yet. Ask the assistant to draft a price change, a

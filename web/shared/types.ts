@@ -6,6 +6,7 @@
 export interface Capabilities {
   assistant: "available" | "unconfigured";
   stablecoin_checkout: "available" | "disabled";
+  card_checkout?: "available" | "disabled";
   stablecoin_refunds: "available" | "deployment_integration_required" | "disabled";
   direct_checkout: "available" | "disabled";
   /** The store's name: its store file's `brand_name`, or the seeded demo store's. */

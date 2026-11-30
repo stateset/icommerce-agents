@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 
-CONTROL_SCHEMA_VERSION = 2
+CONTROL_SCHEMA_VERSION = 3
 
 
 def upgrade_control_schema(connection: sqlite3.Connection, now: str) -> None:
@@ -358,4 +358,65 @@ def upgrade_control_schema(connection: sqlite3.Connection, now: str) -> None:
             "INSERT INTO icommerce_agent_schema_migrations "
             "(version, name, applied_at) VALUES (?, ?, ?)",
             (2, "stablecoin-refund-ledger", now),
+        )
+    if installed_version < 3:
+        connection.execute(
+            """
+            CREATE TABLE icommerce_card_payments (
+                payment_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                customer_id TEXT NOT NULL,
+                store_id TEXT NOT NULL,
+                cart_id TEXT NOT NULL,
+                cart_digest TEXT NOT NULL,
+                shipping_address_json TEXT NOT NULL,
+                amount TEXT NOT NULL,
+                amount_minor INTEGER NOT NULL,
+                currency TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                provider_session_id TEXT UNIQUE,
+                provider_payment_intent TEXT,
+                checkout_url TEXT,
+                state TEXT NOT NULL CHECK (
+                    state IN (
+                        'pending', 'paid', 'committing', 'completed',
+                        'paid_unfulfilled', 'refunding', 'refunded',
+                        'expired', 'failed'
+                    )
+                ),
+                order_number TEXT,
+                checkout_receipt_json TEXT,
+                refund_id TEXT,
+                last_error TEXT,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX idx_card_payments_cart ON icommerce_card_payments(cart_id, state)"
+        )
+        connection.execute(
+            "CREATE INDEX idx_card_payments_store ON icommerce_card_payments(store_id, updated_at)"
+        )
+        connection.execute(
+            """
+            CREATE TABLE icommerce_card_payment_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                payment_id TEXT NOT NULL,
+                event TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                detail TEXT
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX idx_card_payment_events_payment "
+            "ON icommerce_card_payment_events(payment_id, event_id)"
+        )
+        connection.execute(
+            "INSERT INTO icommerce_agent_schema_migrations "
+            "(version, name, applied_at) VALUES (?, ?, ?)",
+            (3, "card-payment-ledger", now),
         )

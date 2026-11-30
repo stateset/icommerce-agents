@@ -1,6 +1,7 @@
 import { AgentApi } from "web-shared";
 import { API_URL, UNREACHABLE, capabilities, healthy } from "icommerce-shared";
 import type {
+  CardPayment,
   CartPayload,
   CheckoutResponse,
   OrdersPayload,
@@ -100,6 +101,39 @@ export async function fetchStablecoinPayment(
       { headers: { ...api.headers(), "X-Session-Id": sessionId }, cache: "no-store" },
     );
     const body = (await response.json().catch(() => null)) as StablecoinPayment | null;
+    return { status: response.status, body };
+  } catch {
+    return { status: 0, body: null };
+  }
+}
+
+/** Starts a hosted card payment for the session's cart; the body carries the page to send the shopper to. */
+export async function startCardCheckout(
+  shippingAddress: ShippingAddress,
+): Promise<{ status: number; body: CardPayment | null }> {
+  try {
+    const response = await fetch(`${api.base}/checkout/card`, {
+      method: "POST",
+      headers: { ...api.headers(), "Content-Type": "application/json" },
+      body: JSON.stringify({ shipping_address: shippingAddress }),
+    });
+    const body = (await response.json().catch(() => null)) as CardPayment | null;
+    return { status: response.status, body };
+  } catch {
+    return { status: 0, body: null };
+  }
+}
+
+export async function fetchCardPayment(
+  paymentId: string,
+  sessionId: string,
+): Promise<{ status: number; body: CardPayment | null }> {
+  try {
+    const response = await fetch(
+      `${api.base}/checkout/card/${encodeURIComponent(paymentId)}`,
+      { headers: { ...api.headers(), "X-Session-Id": sessionId }, cache: "no-store" },
+    );
+    const body = (await response.json().catch(() => null)) as CardPayment | null;
     return { status: response.status, body };
   } catch {
     return { status: 0, body: null };

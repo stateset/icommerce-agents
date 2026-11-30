@@ -40,6 +40,15 @@ the authoritative commit-level record; notable operator-visible changes are list
 - A bag line, and the order line the engine copies from it, now carries the product's
   full name ("Ridgeline 2-Person Tent (Tan)") instead of the variant's alone ("Tan").
   Lines already in a cart or on an order keep the name they were written with.
+- Card checkout on a hosted Stripe payment page, off unless
+  `ICOMMERCE_CARD_CHECKOUT_ENABLED` and the Stripe settings are set. The order is placed
+  when Stripe's signed webhook reports the payment, through the same guarded commit as
+  other checkouts. A payment that cannot become an order (stock gone, cart changed,
+  wrong amount) is parked as `paid_unfulfilled` for the operator to refund or retry from
+  the merchant portal. Tested against a fake provider; not yet run against Stripe. See
+  `docs/card-checkout.md`.
+- Control schema version 3 adds the card payment ledger. It is a forward-only
+  migration; a v0.14.0 host refuses a database that has it.
 
 ## [0.14.0] - 2026-11-30
 

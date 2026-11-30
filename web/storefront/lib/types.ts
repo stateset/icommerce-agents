@@ -119,3 +119,22 @@ export interface Order {
 export interface OrdersPayload {
   orders: Order[];
 }
+
+/** A card payment as the shopper sees it. `checkout_url` is the provider's page. */
+export interface CardPayment {
+  payment_id: string;
+  state:
+    | "pending"
+    | "paid"
+    | "committing"
+    | "completed"
+    | "paid_unfulfilled"
+    | "refunding"
+    | "refunded"
+    | "expired"
+    | "failed";
+  amount?: string;
+  currency?: string;
+  order_number?: string | null;
+  checkout_url?: string | null;
+}
