@@ -38,6 +38,10 @@ the authoritative commit-level record; notable operator-visible changes are list
   origins and the web apps' host URL to match, and names a port that is already in use
   instead of failing inside a child process.
 - `.env.example`.
+- The MCP servers can be started by the client. The `mcpServers` block in `docs/mcp.md`
+  gave each server a `command`, but both only spoke streamable HTTP, so a client that
+  spawned one timed out. `STOREFRONT_MCP_TRANSPORT=stdio` / `MERCHANT_MCP_TRANSPORT=stdio`
+  now serves the spawning client over stdio, and the documented block sets it.
 
 ## [0.11.0] - 2026-09-05
 

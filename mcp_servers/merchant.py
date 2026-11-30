@@ -270,8 +270,14 @@ def build_merchant_server(
 def main() -> None:
     settings = McpSettings.merchant()
     Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
+    server = build_merchant_server(settings.db_path, settings=settings)
+    if settings.transport == "stdio":
+        # The client started this process and owns its stdin and stdout; there is no
+        # listening socket, so the bind address and its warning do not apply.
+        server.run(transport="stdio")
+        return
     run(
-        build_merchant_server(settings.db_path, settings=settings),
+        server,
         url=settings.url,
         warning=(
             "this reference server has no authentication of its own; anyone who reaches "

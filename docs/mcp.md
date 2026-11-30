@@ -11,8 +11,14 @@ these two servers to drive the identical store through the identical role surfac
 
 ## Connecting
 
-Both servers run over `streamable-http` and read identity from the environment — never
-from a tool argument or from the client.
+Both servers read identity from the environment — never from a tool argument or from
+the client — and speak one of two transports, chosen by `STOREFRONT_MCP_TRANSPORT` /
+`MERCHANT_MCP_TRANSPORT`:
+
+- `stdio`, for a client that starts the server itself from a `command` (Claude Desktop,
+  Cursor, a project `.mcp.json`). This is what the block below configures.
+- `http` (the default), streamable HTTP on a loopback port, for a client that is given
+  a URL. See "Over HTTP" below.
 
 ```json
 {
@@ -21,6 +27,7 @@ from a tool argument or from the client.
       "command": "/path/to/stateset-icommerce-agents/.venv/bin/python",
       "args": ["-m", "mcp_servers.shopping"],
       "env": {
+        "STOREFRONT_MCP_TRANSPORT": "stdio",
         "ACME_CUSTOMER": "rowan@example.invalid",
         "STOREFRONT_MCP_DB": "/path/to/stateset-icommerce-agents/acme.db"
       }
@@ -29,6 +36,7 @@ from a tool argument or from the client.
       "command": "/path/to/stateset-icommerce-agents/.venv/bin/python",
       "args": ["-m", "mcp_servers.merchant"],
       "env": {
+        "MERCHANT_MCP_TRANSPORT": "stdio",
         "ACME_OPERATOR": "user:acme-operator",
         "MERCHANT_MCP_DB": "/path/to/stateset-icommerce-agents/acme.db"
       }
@@ -45,15 +53,22 @@ once at startup; a bad port or an empty principal fails before the store is open
 | `STOREFRONT_MCP_DB` | `MERCHANT_MCP_DB` | `data/acme.db` | Engine store file (never `:memory:`) |
 | `ACME_CUSTOMER` | `ACME_OPERATOR` | seeded principal | The one principal the process acts for |
 | `STOREFRONT_MCP_SESSION_ID` | `MERCHANT_MCP_SESSION_ID` | `mcp-shopping` / `mcp-merchant` | Durable session handle bound to that principal |
+| `STOREFRONT_MCP_TRANSPORT` | `MERCHANT_MCP_TRANSPORT` | `http` | `http` or `stdio` |
 | `STOREFRONT_MCP_HOST` | `MERCHANT_MCP_HOST` | `127.0.0.1` | Bind address; off-loopback needs the unsafe flag below |
 | `STOREFRONT_MCP_PORT` | `MERCHANT_MCP_PORT` | `8300` / `8301` | Bind port |
 | `STOREFRONT_MCP_MEMORY_FILE` | `MERCHANT_MCP_MEMORY_FILE` | repo-local JSON | Customer or store memory file |
 | `STOREFRONT_MCP_UNSAFE_ALLOW_NO_AUTH` | `MERCHANT_MCP_UNSAFE_ALLOW_NO_AUTH` | unset | Permit a non-loopback bind |
 
-For a client that speaks HTTP directly rather than spawning the process itself, run
+Without the transport variable, a spawned server listens on its HTTP port and never
+answers the client on stdio, so the client reports a connection timeout.
+
+### Over HTTP
+
+For a client that is given a URL rather than a command, run
 `python -m mcp_servers.shopping` / `python -m mcp_servers.merchant` and point the client
 at `http://127.0.0.1:8300/mcp` / `http://127.0.0.1:8301/mcp` (ports configurable via
-`STOREFRONT_MCP_PORT` / `MERCHANT_MCP_PORT`). Both refuse to bind off loopback unless
+`STOREFRONT_MCP_PORT` / `MERCHANT_MCP_PORT`). The bind address, port and off-loopback
+flag apply only to this transport. Both refuse to bind off loopback unless
 `STOREFRONT_MCP_UNSAFE_ALLOW_NO_AUTH=1` / `MERCHANT_MCP_UNSAFE_ALLOW_NO_AUTH=1` is set —
 this reference server has no authentication of its own, so that variable exists to be
 set only once an authenticating gateway is actually in front of it.
