@@ -42,6 +42,17 @@ export interface CartPayload {
   subtotal?: number;
 }
 
+export interface ShippingAddressInput {
+  first_name?: string;
+  last_name?: string;
+  line1: string;
+  line2?: string;
+  city: string;
+  state: string;
+  postal_code: string;
+  country?: string;
+}
+
 export interface CheckoutResponse {
   order_number?: string;
   receipt: {

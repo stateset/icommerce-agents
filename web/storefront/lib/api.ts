@@ -1,5 +1,11 @@
 import { AgentApi } from "web-shared";
-import type { Capabilities, CartPayload, CheckoutResponse, OrdersPayload } from "./types";
+import type {
+  Capabilities,
+  CartPayload,
+  CheckoutResponse,
+  OrdersPayload,
+  ShippingAddressInput,
+} from "./types";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -46,12 +52,29 @@ export async function addToCart(productId: string, quantity = 1): Promise<CartPa
   return api.post<CartPayload>("/cart/add", { product_id: productId, quantity });
 }
 
+export async function updateCartItem(
+  productId: string,
+  quantity: number,
+): Promise<CartPayload | null> {
+  return api.post<CartPayload>("/cart/update", { product_id: productId, quantity });
+}
+
+export async function removeCartItem(productId: string): Promise<CartPayload | null> {
+  return api.post<CartPayload>("/cart/remove", { product_id: productId });
+}
+
 /** The only route that completes an order -- reached by this call alone, never by a tool. */
-export async function checkout(): Promise<{ status: number; body: CheckoutResponse | null }> {
+export async function checkout(
+  shippingAddress?: ShippingAddressInput | null,
+): Promise<{ status: number; body: CheckoutResponse | null }> {
   try {
+    const hasAddress = Boolean(shippingAddress && shippingAddress.line1.trim());
     const response = await fetch(`${api.base}/checkout`, {
       method: "POST",
-      headers: api.headers(),
+      headers: hasAddress
+        ? { "Content-Type": "application/json", ...api.headers() }
+        : api.headers(),
+      body: hasAddress ? JSON.stringify({ shipping_address: shippingAddress }) : undefined,
     });
     const body = (await response.json().catch(() => null)) as CheckoutResponse | null;
     return { status: response.status, body };

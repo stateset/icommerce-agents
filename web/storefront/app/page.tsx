@@ -89,7 +89,15 @@ export default function StorefrontPage() {
   const ready = reachable === true && assistant === "available" && turn.ready;
   const sideCol = (
     <div className="cart-col">
-      <CartPanel cart={cart} busy={turn.busy} onPlaced={refreshOrders} />
+      <CartPanel
+        cart={cart}
+        busy={turn.busy}
+        onCartUpdated={setCart}
+        onPlaced={() => {
+          refreshCart();
+          refreshOrders();
+        }}
+      />
       <OrdersPanel orders={orders} />
     </div>
   );

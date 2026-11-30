@@ -1,18 +1,50 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAgentTurn, useSession } from "web-shared";
 import type { AgentEvent } from "web-shared";
-import { api, capabilities, fetchChanges, healthy, UNREACHABLE } from "../lib/api";
-import type { StagedChange } from "../lib/types";
+import {
+  api,
+  capabilities,
+  fetchChanges,
+  fetchPayments,
+  healthy,
+  UNREACHABLE,
+} from "../lib/api";
+import type { PaymentSummary, StagedChange } from "../lib/types";
 import { ChangesPanel } from "./components/ChangesPanel";
 
+/** `useSession` asks for a session once, on mount. Remounting `Portal` under a new key is
+ * how a token entered afterwards gets its own attempt. */
 export default function PortalPage() {
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <Portal
+      key={attempt}
+      tokenTried={attempt > 0}
+      onToken={(token) => {
+        api.operatorToken = token;
+        setAttempt((n) => n + 1);
+      }}
+    />
+  );
+}
+
+function Portal({
+  tokenTried,
+  onToken,
+}: {
+  tokenTried: boolean;
+  onToken: (token: string) => void;
+}) {
+  const [operatorAuth, setOperatorAuth] = useState<"open" | "required" | null>(null);
+  const [token, setToken] = useState("");
   const [reachable, setReachable] = useState<boolean | null>(null);
   const [assistant, setAssistant] = useState<"checking" | "available" | "unconfigured">(
     "checking",
   );
   const [changes, setChanges] = useState<Record<string, StagedChange>>({});
+  const [payments, setPayments] = useState<PaymentSummary[]>([]);
   const [input, setInput] = useState("");
   const transcriptRef = useRef<HTMLDivElement>(null);
 
@@ -23,7 +55,9 @@ export default function PortalPage() {
       setReachable(ok);
       if (!ok) return;
       capabilities().then((caps) => {
-        if (!cancelled) setAssistant(caps?.assistant ?? "unconfigured");
+        if (cancelled) return;
+        setAssistant(caps?.assistant ?? "unconfigured");
+        setOperatorAuth(caps?.operator_auth ?? "open");
       });
     });
     return () => {
@@ -33,20 +67,37 @@ export default function PortalPage() {
 
   const session = useSession(api);
 
+  const refreshStoreState = useCallback(() => {
+    fetchChanges().then((list) => {
+      if (!list) return;
+      const next: Record<string, StagedChange> = {};
+      for (const change of list) next[change.change_id] = change;
+      setChanges(next);
+    });
+    fetchPayments().then((list) => {
+      if (list) setPayments(list);
+    });
+  }, []);
+
   // Live store state: fetched as soon as a session exists, independent of whether an
   // assistant is configured. This is the artifact the whole repo exists to show, and it
   // must be visible on first load after a keyless tour run, with no typing.
   useEffect(() => {
     if (!session.sessionId) return;
-    fetchChanges().then((list) => {
-      if (!list) return;
-      setChanges((prev) => {
-        const next = { ...prev };
-        for (const change of list) next[change.change_id] = change;
-        return next;
-      });
+    refreshStoreState();
+  }, [session.sessionId, refreshStoreState]);
+
+  const handleChangeUpdated = useCallback((change: StagedChange) => {
+    setChanges((prev) => ({ ...prev, [change.change_id]: change }));
+  }, []);
+
+  const handleChangeDiscarded = useCallback((changeId: string) => {
+    setChanges((prev) => {
+      const next = { ...prev };
+      delete next[changeId];
+      return next;
     });
-  }, [session.sessionId]);
+  }, []);
 
   const turn = useAgentTurn(api, {
     sessionId: reachable ? session.sessionId : null,
@@ -54,7 +105,11 @@ export default function PortalPage() {
     onEvent: (event: AgentEvent) => {
       if (event.type === "change_update") {
         const change = event.data.change as StagedChange;
-        setChanges((prev) => ({ ...prev, [change.change_id]: change }));
+        if (change.status === "discarded") {
+          handleChangeDiscarded(change.change_id);
+        } else {
+          handleChangeUpdated(change);
+        }
       }
     },
   });
@@ -79,7 +134,50 @@ export default function PortalPage() {
     );
   }
 
+  if (reachable === true && operatorAuth === "required" && !session.sessionId) {
+    return (
+      <main className="app">
+        <div className="chat-col">
+          <form
+            className="unreachable"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (token.trim()) onToken(token.trim());
+            }}
+          >
+            <strong>Operator token required.</strong>
+            <p>
+              This host was started with <code>MERCHANT_OPERATOR_TOKEN</code>. Enter that token
+              to open an operator session; it is kept in this tab only.
+            </p>
+            {tokenTried ? <p>If this prompt stays, the token was not accepted.</p> : null}
+            <input
+              type="password"
+              autoComplete="off"
+              aria-label="Operator token"
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
+            />{" "}
+            <button type="submit" disabled={!token.trim()}>
+              Open session
+            </button>
+          </form>
+        </div>
+      </main>
+    );
+  }
+
   const ready = reachable === true && assistant === "available" && turn.ready;
+
+  const sidePanel = (
+    <ChangesPanel
+      changes={changes}
+      payments={payments}
+      onChangeUpdated={handleChangeUpdated}
+      onChangeDiscarded={handleChangeDiscarded}
+      onRefresh={refreshStoreState}
+    />
+  );
 
   if (reachable === true && assistant === "unconfigured") {
     return (
@@ -103,7 +201,7 @@ export default function PortalPage() {
             </p>
           </div>
         </section>
-        <ChangesPanel changes={changes} />
+        {sidePanel}
       </main>
     );
   }
@@ -175,7 +273,7 @@ export default function PortalPage() {
           </button>
         </form>
       </section>
-      <ChangesPanel changes={changes} />
+      {sidePanel}
     </main>
   );
 }

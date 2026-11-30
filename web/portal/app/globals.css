@@ -368,3 +368,136 @@ button {
   display: block;
   margin-bottom: 2px;
 }
+
+.changes-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.refresh-btn {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-soft);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.change-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.change-actions .approve-btn {
+  margin-top: 0;
+  flex: 1;
+}
+
+.apply-btn {
+  flex: 1;
+  border: 1px solid var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-radius: 8px;
+  padding: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.discard-btn {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--danger);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.apply-error {
+  font-size: 11.5px;
+  color: var(--danger);
+  margin: 6px 0 0;
+}
+
+.refunds-section {
+  border-top: 1px solid var(--line);
+}
+
+.refunds-list {
+  padding: 12px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.payment-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  font-size: 12px;
+}
+
+.summary-inline {
+  font-weight: 700;
+}
+
+.payment-meta {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-soft);
+  font-size: 11px;
+  margin: 4px 0 8px;
+}
+
+.refund-controls {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.refund-controls input {
+  width: 78px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 7px;
+  font-size: 12px;
+}
+
+.approve-btn.compact,
+.discard-btn.compact {
+  width: auto;
+  margin-top: 0;
+  padding: 5px 8px;
+  font-size: 11.5px;
+}
+
+.refund-receipt {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.refund-receipt.ok {
+  background: var(--kernel-soft);
+  color: var(--kernel);
+  border: 1px solid var(--kernel);
+}
+
+.refund-receipt.refused {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid var(--danger);
+}
+
+.refund-receipt .evidence-label {
+  font-weight: 700;
+  display: block;
+  margin-bottom: 2px;
+}
