@@ -19,6 +19,11 @@ the authoritative commit-level record; notable operator-visible changes are list
 - Cart edits and checkout take one per-cart lock, so an edit cannot land between the
   stock check and the commit. A retried or reconciled stablecoin payment commits only
   the cart it was quoted for; a cart changed after payment is refused.
+- A settled stablecoin payment that will never become an order can be closed and
+  refunded. `POST /merchant/stablecoin-payments/{id}/reconcile` takes a third
+  resolution, `settled_unfulfilled`, which requires a settlement transaction, closes the
+  payment for good and makes it refundable; the portal has a button for it. Payment
+  responses carry `refundable`.
 - `discard_change` and `apply_change` exclude each other. A discard that started while
   an apply was writing used to report success for a change that went live. A change
   with an unfinished apply can only be closed through reconciliation.

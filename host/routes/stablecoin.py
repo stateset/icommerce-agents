@@ -12,6 +12,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from engine_backend.stablecoins import (
+    UNFULFILLED,
     FacilitatorUncertain,
     PaymentConflict,
     PaymentNotFound,
@@ -235,6 +236,22 @@ def build_router(ctx: HostContext) -> APIRouter:
                 raise ValueError(
                     "transaction_hash is required when confirming an unknown settlement"
                 )
+            if request.resolution == "settled_unfulfilled":
+                # The money arrived and there will be no order. Closing the payment is
+                # what makes it refundable, and it is final: nothing leaves `failed`,
+                # so a refund can never race a late checkout commit.
+                payment = await stablecoin_payments.transition(
+                    payment_id,
+                    payment["session_id"],
+                    {"reconciliation_required"},
+                    "failed",
+                    event="operator_closed_unfulfilled",
+                    event_detail=f"{operator.operator}: {request.note}",
+                    transaction_hash=transaction_hash.lower(),
+                    last_error=UNFULFILLED,
+                )
+                metrics.stablecoin_payment("reconcile", "settled_unfulfilled")
+                return public_payment(payment)
             payment = await stablecoin_payments.transition(
                 payment_id,
                 payment["session_id"],

@@ -31,6 +31,7 @@ export interface StablecoinPayment {
   network: string;
   expires_at: string;
   transaction_hash?: string | null;
+  refundable?: boolean;
   order_number?: string | null;
   last_error?: string | null;
   receipt?: KernelReceipt;

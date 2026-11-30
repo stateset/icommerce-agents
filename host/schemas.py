@@ -47,7 +47,7 @@ class StablecoinSettleRequest(BaseModel):
 
 
 class StablecoinReconciliationRequest(BaseModel):
-    resolution: Literal["confirmed_settled", "confirmed_not_settled"]
+    resolution: Literal["confirmed_settled", "confirmed_not_settled", "settled_unfulfilled"]
     transaction_hash: str | None = Field(default=None, pattern=r"^0x[0-9a-fA-F]{64}$")
     note: str = Field(min_length=8, max_length=500)
 

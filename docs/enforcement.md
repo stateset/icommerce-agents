@@ -142,10 +142,12 @@ check before a challenge is issued, but stock can still go between quote and
 settlement; that payment is then parked in `reconciliation_required` for an operator
 rather than committed. A retry of a parked payment commits only the cart it was quoted
 for: `require_paid_cart` compares the live cart with the quote's cart digest under the
-same guards, so a cart edited after payment is refused, not ordered. There is not yet a
-way to refund a settled payment that never became an order; that payment stays parked
-until stock returns or it is resolved outside the product. And a SKU with no inventory
-item is untracked and not checked.
+same guards, so a cart edited after payment is refused, not ordered. When the order will
+never be placed, the operator closes the payment with the `settled_unfulfilled`
+reconciliation outcome: it becomes `failed` with its settlement transaction kept, which
+is final (nothing leaves `failed`, so no late commit can race a refund) and is the one
+`failed` shape the refund routes accept. And a SKU with no inventory item is untracked
+and not checked.
 
 ## Two things the binding does not expose, and why the workaround is sound
 
