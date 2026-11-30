@@ -12,6 +12,10 @@ export interface Product {
   review_count?: number | null;
   image_url?: string | null;
   category?: string | null;
+  /** The engine's exact decimal price; display this, not `price`, when present. */
+  price_exact?: string | null;
+  /** False when no unit is available; absent in assistant replies that do not say. */
+  in_stock?: boolean | null;
 }
 
 export interface ProductsPayload {

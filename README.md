@@ -228,7 +228,8 @@ application, the smoke script, or the eval runner. With no key, `/capabilities` 
 
 The FastAPI host exposes:
 
-- Shopping: session start/end, streaming chat, cart reads/writes, checkout, and orders.
+- Shopping: session start/end, streaming chat, a product listing, cart reads/writes,
+  checkout, and orders.
 - Stablecoin: authenticated x402 quote/settle and shopper-scoped payment status routes.
 - Stablecoin operations: merchant-scoped recovery queue and externally verified
   settlement reconciliation; ambiguous settlement is never automatically retried.
