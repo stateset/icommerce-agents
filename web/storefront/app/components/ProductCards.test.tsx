@@ -48,4 +48,29 @@ describe("ProductCards", () => {
     );
     expect(screen.getByText("$62.70")).toBeTruthy();
   });
+
+  it("says so when a product could not be added", async () => {
+    api.addToCart.mockResolvedValue(null);
+    const added = vi.fn();
+    render(<ProductCards payload={payload} onAdded={added} />);
+
+    fireEvent.click(screen.getAllByText("Add to bag")[0]);
+
+    expect(await screen.findByText(/could not be added/)).toBeTruthy();
+    expect(added).not.toHaveBeenCalled();
+  });
+
+  it("does not send a second add while the first is on its way", async () => {
+    let finish: (cart: unknown) => void = () => {};
+    api.addToCart.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    render(<ProductCards payload={payload} onAdded={vi.fn()} />);
+    const button = screen.getAllByText("Add to bag")[0];
+
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByText("Adding..."));
+    finish({ items: [] });
+
+    await waitFor(() => expect(screen.getAllByText("Add to bag")).toHaveLength(1));
+    expect(api.addToCart).toHaveBeenCalledTimes(1);
+  });
 });

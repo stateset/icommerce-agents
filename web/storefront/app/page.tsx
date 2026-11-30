@@ -64,14 +64,30 @@ export default function StorefrontPage() {
       if (next) setOrders(next.orders);
     });
   }, []);
+  // Stock changes as bags fill and orders are placed, so the listing is read again
+  // after each, not once per visit.
+  const refreshCatalog = useCallback(() => {
+    fetchProducts().then((next) => {
+      if (next) setCatalog(next);
+    });
+  }, []);
+  const onAdded = useCallback(
+    (next: unknown) => {
+      setCart(next as CartPayload);
+      refreshCatalog();
+    },
+    [refreshCatalog],
+  );
+  const onPlaced = useCallback(() => {
+    refreshOrders();
+    refreshCatalog();
+  }, [refreshCatalog, refreshOrders]);
   useEffect(() => {
     if (!session.sessionId) return;
     refreshCart();
     refreshOrders();
-    fetchProducts().then((next) => {
-      if (next) setCatalog(next);
-    });
-  }, [refreshCart, refreshOrders, session.sessionId]);
+    refreshCatalog();
+  }, [refreshCart, refreshCatalog, refreshOrders, session.sessionId]);
 
   const turn = useAgentTurn(api, {
     sessionId: reachable ? session.sessionId : null,
@@ -113,7 +129,7 @@ export default function StorefrontPage() {
         cardAvailable={cardAvailable}
         directCheckoutAvailable={directCheckoutAvailable}
         sessionId={session.sessionId}
-        onPlaced={refreshOrders}
+        onPlaced={onPlaced}
       />
       <OrdersPanel orders={orders} />
     </div>
@@ -142,7 +158,7 @@ export default function StorefrontPage() {
           </div>
           {catalog ? (
             <div className="catalog-browse">
-              <ProductCards payload={catalog} onAdded={(next) => setCart(next as CartPayload)} />
+              <ProductCards payload={catalog} onAdded={onAdded} />
             </div>
           ) : null}
         </section>
@@ -170,7 +186,7 @@ export default function StorefrontPage() {
           ) : null}
           {turn.items.length === 0 && catalog ? (
             <div className="catalog-browse">
-              <ProductCards payload={catalog} onAdded={(next) => setCart(next as CartPayload)} />
+              <ProductCards payload={catalog} onAdded={onAdded} />
             </div>
           ) : null}
           {turn.items.map((item, index) =>
@@ -193,7 +209,7 @@ export default function StorefrontPage() {
                       <ProductCards
                         key={si}
                         payload={segment.block.payload as ProductsPayload}
-                        onAdded={(next) => setCart(next as CartPayload)}
+                        onAdded={onAdded}
                       />
                     );
                   }

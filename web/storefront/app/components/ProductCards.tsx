@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import type { ProductsPayload } from "../../lib/types";
 import { addToCart } from "../../lib/api";
 
@@ -16,6 +17,8 @@ export function ProductCards({
   onAdded: (cart: unknown) => void;
 }) {
   const items = payload.items ?? [];
+  const [adding, setAdding] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
   if (!items.length) return null;
   return (
     <div>
@@ -29,14 +32,27 @@ export function ProductCards({
             {reason ? <div className="reason">{reason}</div> : null}
             <button
               type="button"
-              disabled={product.in_stock === false}
+              disabled={product.in_stock === false || adding !== null}
               onClick={async () => {
+                setAdding(product.product_id);
+                setFailed(null);
                 const cart = await addToCart(product.product_id, 1);
+                setAdding(null);
                 if (cart) onAdded(cart);
+                else setFailed(product.product_id);
               }}
             >
-              {product.in_stock === false ? "Sold out" : "Add to bag"}
+              {product.in_stock === false
+                ? "Sold out"
+                : adding === product.product_id
+                  ? "Adding..."
+                  : "Add to bag"}
             </button>
+            {failed === product.product_id ? (
+              <div className="reason" role="alert">
+                This could not be added to your bag. It may have just sold out.
+              </div>
+            ) : null}
           </div>
         ))}
       </div>

@@ -65,4 +65,14 @@ describe("CardPayments", () => {
     expect(screen.getByRole("button", { name: "Refund in full" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry order" })).toBeNull();
   });
+
+  it("shows money that is still being settled, with nothing to press", async () => {
+    const settling = { ...parked, payment_id: "card_3", state: "refunding", refundable: false, retryable: false, last_error: null };
+    api.fetchCardPayments.mockResolvedValue([settling]);
+    render(<CardPayments enabled sessionId="s" />);
+
+    expect(await screen.findByText("card_3")).toBeTruthy();
+    expect(screen.getByText(/refund in progress/i)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
 });

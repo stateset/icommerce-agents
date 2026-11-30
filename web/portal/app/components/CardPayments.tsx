@@ -47,12 +47,30 @@ export function CardPayments({
   // The host decides what can be done with a payment: a refund that never heard back
   // can be finished, and a payment for the wrong amount can be refunded but not ordered.
   const parked = payments.filter((payment) => payment.refundable || payment.retryable);
-  if (!enabled || parked.length === 0) return null;
+  // Money the host is still settling: shown so it is not invisible, with nothing to do.
+  const SETTLING: Record<string, string> = {
+    paid: "Paid; the order is about to be placed",
+    committing: "The order is being placed",
+    refunding: "Refund in progress",
+  };
+  const settling = payments.filter(
+    (payment) => payment.state in SETTLING && !payment.refundable && !payment.retryable,
+  );
+  if (!enabled || (parked.length === 0 && settling.length === 0)) return null;
 
   return (
     <div className="stablecoin-payments">
       <strong>Card payments without an order</strong>
       {error ? <div className="stablecoin-error">{error}</div> : null}
+      {settling.map((payment) => (
+        <div className="stablecoin-payment" key={payment.payment_id}>
+          <strong>
+            {payment.amount} {payment.currency}
+          </strong>
+          <code>{payment.payment_id}</code>
+          <span>{SETTLING[payment.state]}</span>
+        </div>
+      ))}
       {parked.map((payment) => (
         <div className="stablecoin-payment" key={payment.payment_id}>
           <strong>
