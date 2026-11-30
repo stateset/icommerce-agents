@@ -5,6 +5,19 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+### Added
+
+- The storefront lists the catalog itself (`GET /shopping/products`, one entry per
+  purchasable variant) with "Add to bag" on each product, so a bag can be filled and an
+  order placed with no assistant configured. Sold-out products are shown and disabled.
+  The bag now stays in view while the page scrolls.
+
+### Fixed
+
+- A bag line, and the order line the engine copies from it, now carries the product's
+  full name ("Ridgeline 2-Person Tent (Tan)") instead of the variant's alone ("Tan").
+  Lines already in a cart or on an order keep the name they were written with.
+
 ## [0.14.0] - 2026-11-30
 
 ### Added

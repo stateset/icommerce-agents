@@ -3,8 +3,9 @@
 import type { ProductsPayload } from "../../lib/types";
 import { addToCart } from "../../lib/api";
 
-function money(value: number, currency = "USD"): string {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(value);
+/** Formats an amount the host gave us; the exact decimal string wins over the float. */
+function money(value: number | string, currency = "USD"): string {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(Number(value));
 }
 
 export function ProductCards({
@@ -24,16 +25,17 @@ export function ProductCards({
           <div className="product-card" key={product.product_id}>
             <div className="thumb">{product.image_url ? null : "No image"}</div>
             <div className="title">{product.title}</div>
-            <div className="price">{money(product.price, product.currency)}</div>
+            <div className="price">{money(product.price_exact ?? product.price, product.currency)}</div>
             {reason ? <div className="reason">{reason}</div> : null}
             <button
               type="button"
+              disabled={product.in_stock === false}
               onClick={async () => {
                 const cart = await addToCart(product.product_id, 1);
                 if (cart) onAdded(cart);
               }}
             >
-              Add to bag
+              {product.in_stock === false ? "Sold out" : "Add to bag"}
             </button>
           </div>
         ))}

@@ -53,6 +53,7 @@ from engine_backend.listings import (
     resolve_family_or_variant,
 )
 from engine_backend.listings import shape as _shape_variant
+from engine_backend.listings import title as _listing_title
 from engine_backend.search import search as engine_search
 from engine_backend.store import EngineStore
 from engine_backend.turn_locks import TurnLocks
@@ -331,6 +332,26 @@ class EngineStorefront(StorefrontBackend):
             finally:
                 self._commit_locks.release(owner)
 
+    async def browse(self) -> list[tuple[Product, str]]:
+        """Host-only, not part of :class:`StorefrontBackend`: every purchasable variant
+        as ``(product, exact price)``, for a storefront that lists the catalog itself.
+
+        One record per variant, so every ``product_id`` is a SKU the cart accepts --
+        unlike search, which returns a family record for a product with several
+        variants and leaves choosing one to the conversation.
+        """
+        rows = await catalog_rows(self.store)
+        counts: dict[str, int] = {}
+        for row in rows:
+            counts[row.product.id] = counts.get(row.product.id, 0) + 1
+        return [
+            (
+                to_product(row, variant_count=counts[row.product.id]),
+                money.exact(row.variant.price_exact),
+            )
+            for row in rows
+        ]
+
     # -- Cart holds ---------------------------------------------------------------
     #
     # `inventory.reserve` takes units out of what is available and refuses to take more
@@ -469,10 +490,24 @@ class EngineStorefront(StorefrontBackend):
             "line_totals_exact": {item.sku: item.total_exact for item in items},
         }
 
+    async def _line_name(self, sku: str) -> str | None:
+        """What a cart line for ``sku`` is called: the listing's title, the same string
+        the catalog shows. The engine copies it onto the order, so a variant's bare
+        name ("Tan") here would be all an order line said about what was bought."""
+        variant = await self.store.call(lambda c: c.products.get_variant_by_sku(sku))
+        if variant is None:
+            return None
+        product = await self.store.call(lambda c: c.products.get(variant.product_id))
+        if product is None:
+            return None
+        siblings = await list_variants(self.store, variant.product_id)
+        return _listing_title(product, variant, len(siblings))
+
     async def add_to_cart(
         self, session: ShoppingSessionContext, product_id: str, quantity: int
     ) -> Cart:
         cart_id = await self._cart_id(session)
+        line_name = await self._line_name(product_id)
 
         def body(c: Commerce) -> None:
             variant = c.products.get_variant_by_sku(product_id)
@@ -487,7 +522,7 @@ class EngineStorefront(StorefrontBackend):
                 cart_id,
                 AddCartItemInput(
                     sku=variant.sku,
-                    name=variant.name or variant.sku,
+                    name=line_name or variant.name or variant.sku,
                     quantity=min(max(1, quantity), self.max_quantity_per_item),
                     unit_price=variant.price,
                     product_id=variant.product_id,

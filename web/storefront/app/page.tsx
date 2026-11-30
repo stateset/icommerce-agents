@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAgentTurn, useSession } from "web-shared";
 import type { AgentEvent } from "web-shared";
-import { api, capabilities, fetchCart, fetchOrders, healthy, UNREACHABLE } from "../lib/api";
+import { api, capabilities, fetchCart, fetchOrders, fetchProducts, healthy, UNREACHABLE } from "../lib/api";
 import type { CartPayload, Order, ProductsPayload } from "../lib/types";
 import { ProductCards } from "./components/ProductCards";
 import { CartPanel } from "./components/CartPanel";
@@ -18,6 +18,8 @@ export default function StorefrontPage() {
   const [brand, setBrand] = useState("ACME Supply");
   const [directCheckoutAvailable, setDirectCheckoutAvailable] = useState(false);
   const [cart, setCart] = useState<CartPayload | null>(null);
+  // What the store sells, listed by the page itself so a bag can be filled with no assistant.
+  const [catalog, setCatalog] = useState<ProductsPayload | null>(null);
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [input, setInput] = useState("");
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -64,6 +66,9 @@ export default function StorefrontPage() {
     if (!session.sessionId) return;
     refreshCart();
     refreshOrders();
+    fetchProducts().then((next) => {
+      if (next) setCatalog(next);
+    });
   }, [refreshCart, refreshOrders, session.sessionId]);
 
   const turn = useAgentTurn(api, {
@@ -129,9 +134,14 @@ export default function StorefrontPage() {
             <p>
               The store itself is real: the bag and order history to the right came from actual
               writes through the engine, including anything a keyless tour run placed. Nothing
-              here is a mock.
+              here is a mock. You can still shop: add anything below to the bag and check out.
             </p>
           </div>
+          {catalog ? (
+            <div className="catalog-browse">
+              <ProductCards payload={catalog} onAdded={(next) => setCart(next as CartPayload)} />
+            </div>
+          ) : null}
         </section>
         {sideCol}
       </main>
@@ -153,6 +163,11 @@ export default function StorefrontPage() {
             <div className="empty-state">
               <h2>Ask for anything {brand} sells</h2>
               <p>Try &ldquo;show me your best hiking boots&rdquo; or &ldquo;what&apos;s in my order history?&rdquo;</p>
+            </div>
+          ) : null}
+          {turn.items.length === 0 && catalog ? (
+            <div className="catalog-browse">
+              <ProductCards payload={catalog} onAdded={(next) => setCart(next as CartPayload)} />
             </div>
           ) : null}
           {turn.items.map((item, index) =>

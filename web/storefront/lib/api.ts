@@ -4,6 +4,7 @@ import type {
   CartPayload,
   CheckoutResponse,
   OrdersPayload,
+  ProductsPayload,
   ShippingAddress,
   StablecoinChallenge,
   StablecoinPayment,
@@ -23,6 +24,11 @@ export async function fetchCart(): Promise<CartPayload | null> {
 /** This session's own order history, including whatever a keyless tour placed. */
 export async function fetchOrders(): Promise<OrdersPayload | null> {
   return api.get<OrdersPayload>("/orders");
+}
+
+/** Every purchasable variant, so a bag can be filled without the assistant. */
+export async function fetchProducts(): Promise<ProductsPayload | null> {
+  return api.get<ProductsPayload>("/products");
 }
 
 export async function addToCart(productId: string, quantity = 1): Promise<CartPayload | null> {
