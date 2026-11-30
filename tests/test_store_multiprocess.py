@@ -11,12 +11,16 @@ respect, while the engine's SQLite and Python's, inside one process, do not see 
 other's at all. So a writer process that opens, writes and exits leaves a reader
 process's handle correct. But a second process's writes are fully
 subject to it. `test_an_unpinned_reader_process_goes_stale_...` is the negative leg: with
-the reader's pin dropped and a transient `sqlite3` read left in -- a connection opened
-and closed around one statement, which is what `write_sql` does on every apply -- the
+the reader's pin dropped and a second `sqlite3` connection left open in its process, the
 reader's handle tracks the first write by another process and then freezes on it
-permanently. It is the open-and-close that does it, not the statement being a read;
-`readonly_sql()` is deliberately *not* that shape, because it caches one connection per
-thread for the thread's life. That leg exists because without
+permanently. Earlier revisions of this file described that second connection as "opened
+and closed around one statement", the shape `write_sql` has. It was never closed: it was
+dropped unclosed and stayed open until the cyclic collector ran, which during these
+tests it did not. Closed by hand, the same connection leaves the reader correct, and
+`test_an_unpinned_reader_that_closes_its_second_connection_is_not_stale` pins that; see
+`_disk_price`. So the claim in `EngineStore`'s docstring and `docs/mapping.md` that a
+`write_sql`-shaped connection is what the pin guards against is not something this
+module demonstrates, and wants re-measuring. That leg exists because without
 it these tests could only confirm shipped behavior, never support the claim that the pin
 is what makes two processes safe.
 
@@ -33,6 +37,7 @@ the file open for the whole session and mask everything.
 from __future__ import annotations
 
 import asyncio
+import gc
 import multiprocessing as mp
 import sqlite3
 from uuid import uuid4
@@ -67,23 +72,45 @@ def _log(commerce, summary: str) -> None:
     )
 
 
-def _disk_price(db_path: str) -> str:
-    """A short-lived reader, left to be collected rather than closed by hand.
+# Connections `_disk_price` deliberately leaves open, held so that nothing closes them.
+_LEFT_OPEN: list[sqlite3.Connection] = []
+
+
+def _disk_price(db_path: str, *, close: bool = False) -> str:
+    """A second connection in the reader's process, left open unless `close` is set.
 
     This connection is not incidental to the tests below -- it is the variable the whole
-    finding turns on. Opening it is what tips an *unpinned* process's engine handle into
-    permanent staleness. What it stands in for is a transient `sqlite3` connection
-    opened and closed around one statement: `EngineStore.write_sql`, which every applied
-    price change goes through. It is deliberately *not* standing in for `readonly_sql()`,
-    which caches one connection per thread and never closes it. `_reader_process` takes
+    finding turns on. With it left open beside an *unpinned* engine handle, the handle
+    tracks the first write by another process and then freezes. `_reader_process` takes
     it as a flag for that reason; do not "tidy" it into an unconditional call, or the
     negative leg stops testing anything.
+
+    Left open is the condition, and it is held in `_LEFT_OPEN` to make it one. This used
+    to return straight from an unclosed `sqlite3.connect(...)` and call that "left to be
+    collected", but a `sqlite3.Connection` is in a reference cycle with its own statement
+    cache: dropping it does not close it, the cyclic collector does, whenever it next
+    runs. The negative leg passed only because no collection landed during its four
+    ticks, and failed when an unused method added to `engine_backend/store.py` moved the
+    allocation count enough for one to land. Measured on 2026-11-30, both ways:
+
+    - a collection after any tick, before the next write, closes the leaked connections
+      and the reader reads the next write correctly;
+    - closing the connection by hand (`close=True`) does the same from the first tick.
+
+    So what this harness shows going stale is an unpinned handle beside a connection
+    that *stays open*. It does not show that a connection opened and closed around one
+    statement -- the shape `EngineStore.write_sql` actually has -- does it; in this
+    harness that case reads correctly, and a test below pins it.
     """
-    return (
-        sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        .execute("SELECT price FROM product_variants WHERE sku = ?", (SKU,))
-        .fetchone()[0]
-    )
+    connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    price = connection.execute(
+        "SELECT price FROM product_variants WHERE sku = ?", (SKU,)
+    ).fetchone()[0]
+    if close:
+        connection.close()
+    else:
+        _LEFT_OPEN.append(connection)
+    return price
 
 
 def _seed(db_path: str) -> None:
@@ -135,7 +162,18 @@ def _approval_claim_process(
     out.put((change_id, claim.attempt_id, claim.refusal, claim.blocked_target))
 
 
-def _reader_process(db_path, ready, tick, out, *, pin: bool, disk_read: bool, log: bool):
+def _reader_process(
+    db_path,
+    ready,
+    tick,
+    out,
+    *,
+    pin: bool,
+    disk_read: bool,
+    log: bool,
+    collect_after: int = 0,
+    close_read: bool = False,
+):
     """A long-lived host process reading through its own engine handle.
 
     `pin=False` closes the connection the store pinned in its constructor, which is how
@@ -151,6 +189,7 @@ def _reader_process(db_path, ready, tick, out, *, pin: bool, disk_read: bool, lo
     # stale against -- this is the handle the in-process bug froze
     store.commerce.products.get_variant_by_sku(SKU)
     ready.set()
+    ticks = 0
     while True:
         price = tick.get()
         if price is None:
@@ -158,8 +197,12 @@ def _reader_process(db_path, ready, tick, out, *, pin: bool, disk_read: bool, lo
         if log:
             # this process's own binding write, after another process's direct SQL
             _log(store.commerce, f"observed {price}")
-        disk = _disk_price(db_path) if disk_read else None
+        disk = _disk_price(db_path, close=close_read) if disk_read else None
         out.put((price, store.commerce.products.get_variant_by_sku(SKU).price_exact, disk))
+        ticks += 1
+        if ticks == collect_after:
+            # a cyclic collection landing mid-run, which any unrelated allocation can cause
+            gc.collect()
 
 
 def _seeded(tmp_path, name: str = "store.db") -> str:
@@ -327,11 +370,10 @@ def test_different_changes_cannot_claim_the_same_target_across_processes(tmp_pat
 def test_an_unpinned_reader_process_goes_stale_on_another_processs_writes(tmp_path):
     """The negative leg, and the reason the pin is not redundant across processes.
 
-    Same churn as above, but the reader closes the connection its store pinned. With its
-    transient disk read left in -- a connection opened and closed around one statement,
-    the shape `write_sql` takes on every apply -- its handle tracks the first write by
-    the other process and then freezes on it permanently, while disk stays correct.
-    Drop the transient read and the staleness disappears: that is the masking this
+    Same churn as above, but the reader closes the connection its store pinned. With a
+    second connection left open in its process (`_disk_price`), its handle tracks the
+    first write by the other process and then freezes on it permanently, while disk
+    stays correct. Drop that connection and the staleness disappears: that is the masking this
     module's docstring warns about, asserted here so a harness that quietly loses the
     read cannot pass by accident.
 
@@ -358,6 +400,46 @@ def test_an_unpinned_reader_process_goes_stale_on_another_processs_writes(tmp_pa
     # the same run without the reader's transient read: no staleness, nothing to see
     db_path = _seeded(tmp_path, "masked.db")
     reader, tick, out = _start_reader(db_path, pin=False, disk_read=False, log=False)
+    try:
+        rows = _churn(db_path, tick, out)
+    finally:
+        _stop(reader, tick)
+    assert reader.exitcode == 0
+    _assert_tracks(rows)
+
+
+@pytest.mark.parametrize("collect_after", [1, 2, 3])
+def test_the_negative_leg_does_not_depend_on_when_the_collector_runs(tmp_path, collect_after):
+    """The negative leg needs its second connection open for the whole run. It used to
+    get that only by the cyclic collector not running during its four ticks (see
+    `_disk_price`); a collection after any tick closed the leaked connections and the
+    reader stopped being stale. Force one after each tick in turn: the result must be
+    the same as with none."""
+    db_path = _seeded(tmp_path, "collected.db")
+    reader, tick, out = _start_reader(
+        db_path, pin=False, disk_read=True, log=False, collect_after=collect_after
+    )
+    try:
+        rows = _churn(db_path, tick, out)
+    finally:
+        _stop(reader, tick)
+    assert reader.exitcode == 0
+
+    first, *rest = rows
+    assert first[1] == PRICES[0]
+    for written, engine, disk in rest:
+        assert disk == written
+        assert engine == PRICES[0], f"after {written} the reader reads {engine}"
+
+
+def test_an_unpinned_reader_that_closes_its_second_connection_is_not_stale(tmp_path):
+    """The other half of what `_disk_price` measured: open the same connection, run the
+    same statement, and close it, and the unpinned handle tracks every write. The
+    staleness in the negative leg comes from the connection staying open."""
+    db_path = _seeded(tmp_path, "closed.db")
+    reader, tick, out = _start_reader(
+        db_path, pin=False, disk_read=True, log=False, close_read=True
+    )
     try:
         rows = _churn(db_path, tick, out)
     finally:
