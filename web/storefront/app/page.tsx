@@ -15,6 +15,7 @@ export default function StorefrontPage() {
     "checking",
   );
   const [stablecoinAvailable, setStablecoinAvailable] = useState(false);
+  const [brand, setBrand] = useState("ACME Supply");
   const [directCheckoutAvailable, setDirectCheckoutAvailable] = useState(false);
   const [cart, setCart] = useState<CartPayload | null>(null);
   const [orders, setOrders] = useState<Order[] | null>(null);
@@ -31,6 +32,7 @@ export default function StorefrontPage() {
         if (!cancelled) {
           setAssistant(caps?.assistant ?? "unconfigured");
           setStablecoinAvailable(caps?.stablecoin_checkout === "available");
+          if (caps?.brand_name) setBrand(caps.brand_name);
           setDirectCheckoutAvailable(caps?.direct_checkout === "available");
         }
       });
@@ -111,7 +113,7 @@ export default function StorefrontPage() {
       <main className="app">
         <section className="chat-col">
           <header className="header">
-            <h1>ACME Supply</h1>
+            <h1>{brand}</h1>
             <span className="sub">shopping assistant</span>
             <span className="status-pill down">assistant unconfigured</span>
           </header>
@@ -137,7 +139,7 @@ export default function StorefrontPage() {
     <main className="app">
       <section className="chat-col">
         <header className="header">
-          <h1>ACME Supply</h1>
+          <h1>{brand}</h1>
           <span className="sub">shopping assistant</span>
           <span className={`status-pill ${reachable === null ? "" : reachable ? "ok" : "down"}`}>
             {reachable === null ? "checking..." : ready ? "connected" : "starting session..."}
@@ -146,7 +148,7 @@ export default function StorefrontPage() {
         <div className="transcript" ref={transcriptRef}>
           {turn.items.length === 0 ? (
             <div className="empty-state">
-              <h2>Ask for anything ACME Supply sells</h2>
+              <h2>Ask for anything {brand} sells</h2>
               <p>Try &ldquo;show me your best hiking boots&rdquo; or &ldquo;what&apos;s in my order history?&rdquo;</p>
             </div>
           ) : null}

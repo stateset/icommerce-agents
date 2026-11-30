@@ -66,6 +66,18 @@ If a port is taken, `run_demo.py` says which one and exits. Move it with
 allowed browser origins and each web app's host URL follow the ports unless
 `ICOMMERCE_ALLOWED_ORIGINS` or `ICOMMERCE_API_URL` is already set.
 
+### Your own store
+
+The demo is a fictional store, ACME Supply. To run the same agents over your own
+products, stock, policies and name, describe them in one JSON file and point
+`ICOMMERCE_STORE_FILE` at it before creating a new database:
+
+```bash
+ICOMMERCE_STORE_FILE=examples/store.example.json python scripts/run_demo.py --web --db data/coffee.db
+```
+
+[Make it yours](docs/make-it-yours.md) covers the file format and what it does not change.
+
 ## What this reference implementation proves
 
 The same operator approval and apply pipeline can produce two materially different
@@ -316,7 +328,7 @@ explains exactly what green CI proves—and what it does not.
 - `engine_backend/` — `agent_config.py`, `analysis.py`, `apply.py`, `approvals.py`, `catalog.py`,
   `content.py`, `custom_objects.py`, `kernel.py`, `listings.py`, `merchant.py`,
   `migrations.py`, `money.py`, `reconciliation.py`, `refunds.py`, `search.py`,
-  `seed.py`, `staging.py`, `stablecoins.py`, `store.py`, and `storefront.py` implement
+  `seed.py`, `staging.py`, `stablecoins.py`, `store.py`, `store_file.py`, and `storefront.py` implement
   the StateSet adapters and durable controls.
 - `engine_backend/async_utils.py` — cancellation-safe completion of engine work
   before releasing operation locks; see the [integration review](docs/integration-review.md).
@@ -338,6 +350,7 @@ explains exactly what green CI proves—and what it does not.
 
 ## Documentation
 
+- [Make it yours: run it as your own store](docs/make-it-yours.md)
 - [Install and production configuration](docs/install.md)
 - [Production operations and backup/restore](docs/operations.md)
 - [Release process and production evidence](docs/releasing.md)

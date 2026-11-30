@@ -8,6 +8,7 @@ as seed data; the model never authors a row (see ``StorefrontBackend.get_disclos
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 
 from pydantic import BaseModel, Field
 from shopping_agent.types import Disclosure, DisclosureRow, Policy
@@ -129,10 +130,25 @@ def ensure_content_types(commerce: Commerce) -> None:
     ensure_payload_type(commerce, DISCLOSURE_TYPE, DISCLOSURE_DISPLAY)
 
 
-def seed_content(commerce: Commerce) -> None:
-    """Idempotent: returns immediately when policy documents are already seeded."""
+def seed_content(commerce: Commerce, policies: Sequence[BaseModel] | None = None) -> None:
+    """Idempotent: returns immediately when policy documents are already seeded.
+
+    ``policies`` are a store file's own; without them the store gets ACME Supply's
+    policies and its per-product disclosures.
+    """
     ensure_content_types(commerce)
     if commerce.custom_objects.list_objects(type_handle=POLICY_TYPE, limit=1):
+        return
+
+    if policies is not None:
+        for policy in policies:
+            record = _PolicyRecord.model_validate(policy.model_dump())
+            commerce.custom_objects.create_object(
+                type_handle=POLICY_TYPE,
+                values_json=json.dumps({"payload": record.model_dump()}),
+                owner_type="store",
+                owner_id=record.policy_id,
+            )
         return
 
     for policy in _POLICIES:

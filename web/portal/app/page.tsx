@@ -20,6 +20,7 @@ export default function PortalPage() {
   >("checking");
   const [changes, setChanges] = useState<Record<string, StagedChange>>({});
   const [stablecoinAvailable, setStablecoinAvailable] = useState(false);
+  const [brand, setBrand] = useState("ACME Supply");
   const [stablecoinRefundsAvailable, setStablecoinRefundsAvailable] =
     useState(false);
   const [input, setInput] = useState("");
@@ -35,6 +36,7 @@ export default function PortalPage() {
         if (!cancelled) {
           setAssistant(caps?.assistant ?? "unconfigured");
           setStablecoinAvailable(caps?.stablecoin_checkout === "available");
+          if (caps?.brand_name) setBrand(caps.brand_name);
           setStablecoinRefundsAvailable(
             caps?.stablecoin_refunds === "available",
           );
@@ -111,7 +113,7 @@ export default function PortalPage() {
       <main className="app">
         <section className="chat-col">
           <header className="header">
-            <h1>ACME Supply</h1>
+            <h1>{brand}</h1>
             <span className="sub">merchant portal</span>
             <span className="status-pill down">assistant unconfigured</span>
           </header>
@@ -145,7 +147,7 @@ export default function PortalPage() {
     <main className="app">
       <section className="chat-col">
         <header className="header">
-          <h1>ACME Supply</h1>
+          <h1>{brand}</h1>
           <span className="sub">merchant portal</span>
           <span
             className={`status-pill ${reachable === null ? "" : reachable ? "ok" : "down"}`}

@@ -346,6 +346,7 @@ def test_capabilities_reports_presence_never_validity(engine_db, monkeypatch):
         "stablecoin_checkout": "disabled",
         "stablecoin_refunds": "disabled",
         "direct_checkout": "available",
+        "brand_name": "ACME Supply",
     }
     assert "key" not in str(body).lower()
 
