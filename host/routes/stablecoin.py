@@ -55,6 +55,11 @@ def build_router(ctx: HostContext) -> APIRouter:
         cart_id = storefront.session_cart_id(session.session_id)
         if cart_id is None:
             raise HTTPException(status_code=409, detail="no cart to check out")
+        cart = await store.call(lambda c: c.carts.get(cart_id))
+        if cart is None or str(cart.status).lower() == "completed":
+            # A session keeps its cart after ordering; paying for it again would be a
+            # second payment for the same order.
+            raise HTTPException(status_code=409, detail="this cart was already checked out")
         snapshot = await _cart_payment_snapshot(session, cart_id)
         if not snapshot["items"] or snapshot["grand_total_exact"] is None:
             raise HTTPException(status_code=409, detail="cart is empty")
@@ -163,6 +168,15 @@ def build_router(ctx: HostContext) -> APIRouter:
                     correlation_id=http_request.state.request_id,
                     failure="stablecoin settled but checkout commit did not complete",
                 )
+            except HTTPException as error:
+                if error.status_code == 503:
+                    metrics.stablecoin_payment("checkout", "busy")
+                    raise
+                metrics.stablecoin_payment("checkout", "reconciliation_required")
+                raise HTTPException(
+                    status_code=202,
+                    detail="payment settled; checkout requires reconciliation",
+                ) from error
             except Exception as error:
                 metrics.stablecoin_payment("checkout", "reconciliation_required")
                 raise HTTPException(

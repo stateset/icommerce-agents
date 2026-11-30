@@ -66,6 +66,18 @@ the authoritative commit-level record; notable operator-visible changes are list
 - Control schema version 3 adds the card payment ledger. It is a forward-only
   migration; a v0.14.0 host refuses a database that has it.
 
+### Fixed (stablecoin checkout, found in review)
+
+- A settled payment whose order was placed but not recorded is completed with that
+  order on retry, instead of failing a stock check against the order's own units and
+  being left refundable while the order ships.
+- A cart that was already ordered is no longer quoted, and a cart a settled transfer
+  stands against cannot be checked out by another route.
+- Confirming a payment whose shopping session has ended answers 409 with what to do,
+  not 500.
+- A settle request that finds the host busy answers 503 and can be repeated, instead
+  of parking the payment for the operator.
+
 ## [0.14.0] - 2026-11-30
 
 ### Added

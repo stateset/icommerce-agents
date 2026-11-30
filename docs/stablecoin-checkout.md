@@ -158,6 +158,18 @@ in-process provider adapter is configured.
 
 ## Deliberate boundaries
 
+- **One payment route per cart at a time.** Once a transfer has, or may have, settled
+  against a cart, that cart cannot be checked out by card or by the demo order route
+  until the payment ends in an order or is closed by the operator
+  (`cart.payment_in_progress`). A cart that was already ordered is not quoted again.
+- **An order placed but not recorded is found, not repeated.** If the host stops
+  between the kernel commit and recording it, the shopper's retry or the operator's
+  `confirmed_settled` reads the existing order back from the kernel instead of checking
+  stock the order itself consumed.
+- **A payment whose shopping session has ended cannot become an order.** Sessions and
+  their carts expire. `confirmed_settled` is then refused with 409; close the payment
+  as `settled_unfulfilled` and refund it.
+
 - The API is ready for autonomous x402 clients, and the Next.js storefront includes a
   provider-neutral EIP-1193 wallet flow: it requests an account, switches only to the
   configured chain, signs EIP-3009 typed data, and submits the x402 payload. It never

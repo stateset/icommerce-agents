@@ -842,3 +842,142 @@ def test_a_quoted_cart_keeps_its_stock_while_the_shopper_signs(engine_db):
 
     assert settled.status_code == 200, settled.text
     assert settled.json()["state"] == "completed"
+
+
+# -- Found in review ------------------------------------------------------------------
+
+
+def _settle(client, headers, quote):
+    return client.post(
+        f"/shopping/checkout/stablecoin/{quote['paymentId']}",
+        headers={**headers, "PAYMENT-SIGNATURE": _signature(quote)},
+        json={"quote_digest": quote["quoteDigest"]},
+    )
+
+
+def _merchant(client) -> dict[str, str]:
+    return {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
+
+
+def _orders_in(client) -> int:
+    return (
+        client.app.state.context.store.readonly_sql()
+        .execute("SELECT count(*) FROM orders")
+        .fetchone()[0]
+    )
+
+
+def test_a_payment_whose_order_was_placed_is_completed_not_parked_for_refund(engine_db):
+    """The order took the last unit, then the host failed to record the outcome. The
+    retry must find that order, not check stock the order itself consumed."""
+    client = _client(engine_db, FakeFacilitator())
+    commerce = client.app.state.context.store.commerce
+    available = int(commerce.inventory.get_stock("TENT-RIDGE-GRN").total_available)
+    commerce.inventory.adjust("TENT-RIDGE-GRN", -(available - 1), "leave one")
+    headers, quote, _ = _cart_and_quote(client)
+    payments = client.app.state.context.stablecoin_payments
+    real = payments.transition
+    before = _orders_in(client)
+
+    async def loses_the_outcome(payment_id, session_id, expected, state, **fields):
+        if state == "completed":
+            payments.transition = real
+            raise RuntimeError("host lost the outcome")
+        return await real(payment_id, session_id, expected, state, **fields)
+
+    payments.transition = loses_the_outcome
+    assert _settle(client, headers, quote).status_code == 202
+    merchant = _merchant(client)
+    assert _payment_state(client, merchant, quote["paymentId"]) == "reconciliation_required"
+    assert _orders_in(client) == before + 1
+
+    reconciled = client.post(
+        f"/merchant/stablecoin-payments/{quote['paymentId']}/reconcile",
+        headers=merchant,
+        json={"resolution": "confirmed_settled", "note": "Verified against Base RPC."},
+    )
+
+    assert reconciled.status_code == 200, reconciled.text
+    assert reconciled.json()["state"] == "completed"
+    assert reconciled.json()["order_number"]
+    assert _orders_in(client) == before + 1, "the order is found, not placed again"
+
+
+def test_a_cart_that_was_already_ordered_is_not_quoted(engine_db):
+    client = _client(engine_db, FakeFacilitator())
+    headers = {"X-Session-Id": client.post("/shopping/session").json()["session_id"]}
+    client.post(
+        "/shopping/cart/add", headers=headers, json={"product_id": "TENT-RIDGE-GRN", "quantity": 1}
+    )
+    assert client.post("/shopping/checkout", headers=headers).status_code == 200
+
+    quote = client.post(
+        "/shopping/checkout/stablecoin/quote",
+        headers=headers,
+        json={"shipping_address": ADDRESS, "payer_address": PAYER},
+    )
+
+    assert quote.status_code == 409
+
+
+def _parked_after_settlement(engine_db):
+    client = _client(engine_db, FakeFacilitator())
+    headers, quote, _ = _cart_and_quote(client)
+    kernel = client.app.state.context.kernel
+    execute = kernel.execute
+
+    async def fail_once(*args, **kwargs):
+        kernel.execute = execute
+        raise RuntimeError("kernel unavailable")
+
+    kernel.execute = fail_once
+    assert _settle(client, headers, quote).status_code != 200
+    return client, headers, quote
+
+
+def test_a_cart_with_a_settled_transfer_cannot_be_checked_out_another_way(engine_db):
+    client, headers, quote = _parked_after_settlement(engine_db)
+    before = _orders_in(client)
+
+    refused = client.post("/shopping/checkout", headers=headers)
+
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["error_code"] == "cart.payment_in_progress"
+    assert _orders_in(client) == before
+
+
+def test_reconciling_a_payment_whose_session_has_ended_is_refused_not_an_error(engine_db):
+    client, headers, quote = _parked_after_settlement(engine_db)
+    assert client.post("/shopping/session/end", headers=headers).status_code in (200, 204)
+    merchant = _merchant(client)
+
+    reconciled = client.post(
+        f"/merchant/stablecoin-payments/{quote['paymentId']}/reconcile",
+        headers=merchant,
+        json={"resolution": "confirmed_settled", "note": "Verified against Base RPC."},
+    )
+
+    assert reconciled.status_code == 409, reconciled.text
+    assert "session" in reconciled.json()["detail"]
+
+
+def test_a_settled_payment_that_finds_the_host_busy_is_not_parked(engine_db):
+    from fastapi import HTTPException
+
+    client = _client(engine_db, FakeFacilitator())
+    headers, quote, _ = _cart_and_quote(client)
+    context = client.app.state.context
+    real = context.commit_cart
+
+    async def busy(**_):
+        context.commit_cart = real
+        raise HTTPException(status_code=503, detail="inventory commit is busy")
+
+    context.commit_cart = busy
+    assert _settle(client, headers, quote).status_code == 503
+    state = _payment_state(client, _merchant(client), quote["paymentId"])
+    assert state == "checkout_committing", "not parked for the operator"
+
+    again = _settle(client, headers, quote)
+
+    assert again.status_code == 200, again.text

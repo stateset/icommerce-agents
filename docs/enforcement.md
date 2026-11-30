@@ -172,6 +172,16 @@ is final (nothing leaves `failed`, so no late commit can race a refund) and is t
 `failed` shape the refund routes accept. And a SKU with no inventory item is untracked
 and not checked.
 
+## A promotion is a price change, not a schedule
+
+Applying an approved promotion writes the discounted price to each variant at once,
+whatever its start date, and nothing restores the earlier price at its end date. The
+dates are stored on the `promotion` record for people to read; no part of this repo
+acts on them. The promotion guardrail (the discount cap in `merchant_agent.changes`) is
+also looser than the one on a plain price update, so an approved promotion can move a
+price further than a price update could. The operator approving a promotion is
+approving a lasting price, and ending it is a second, separately approved price change.
+
 ## Two things the binding does not expose, and why the workaround is sound
 
 The installed `stateset-embedded` binding (1.40.0) has `products.update` for a product's

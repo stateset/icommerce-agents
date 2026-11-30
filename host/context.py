@@ -155,8 +155,13 @@ class HostContext:
         correlation_id: str,
         paid_cart_digest: str | None = None,
         card_payment_id: str | None = None,
+        stablecoin_payment_id: str | None = None,
     ) -> dict[str, Any]:
         """The one path that completes an order: ``checkout.commit`` in the kernel.
+
+        ``stablecoin_payment_id`` names the stablecoin payment this commit is for; as
+        with a card payment, a cart a settled transfer stands against can only be
+        committed for that payment.
 
         ``paid_cart_digest`` is the cart digest a settled payment was quoted against;
         when given, the cart must still be that cart at the moment it is committed.
@@ -185,6 +190,9 @@ class HostContext:
                     # Inside the guard: a card payment that becomes `paid` while this
                     # waits for the cart is seen.
                     await self.require_no_card_payment(cart_id, card_payment_id=card_payment_id)
+                    await self.require_no_stablecoin_payment(
+                        cart_id, stablecoin_payment_id=stablecoin_payment_id
+                    )
                     if paid_cart_digest is not None:
                         await self.require_paid_cart(session_id, cart_id, paid_cart_digest)
                     await self.store.write(session_id, set_address)
@@ -231,6 +239,22 @@ class HostContext:
                 },
             )
 
+    async def require_no_stablecoin_payment(
+        self, cart_id: str, *, stablecoin_payment_id: str | None = None
+    ) -> None:
+        """409 ``cart.payment_in_progress`` when a stablecoin transfer has, or may have,
+        moved against ``cart_id`` and has not ended in an order, unless the caller is
+        acting for that payment."""
+        holding = await self.stablecoin_payments.holding_for_cart(cart_id)
+        if holding and stablecoin_payment_id not in holding:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error_code": "cart.payment_in_progress",
+                    "error_message": "a stablecoin payment for this cart is still being settled",
+                },
+            )
+
     async def require_paid_cart(self, session_id: str, cart_id: str, paid_digest: str) -> None:
         """Refuse to commit a cart that is no longer the one a payment was quoted for.
 
@@ -238,7 +262,13 @@ class HostContext:
         after settlement leaves a live cart behind, and a retry must not commit
         whatever that cart has since become.
         """
-        binding = self.store.binding(session_id)
+        try:
+            binding = self.store.binding(session_id)
+        except KeyError as error:
+            raise PaymentConflict(
+                "the shopping session no longer exists, so its cart cannot be ordered; "
+                "close the payment as unfulfilled and refund it"
+            ) from error
         session = ShoppingSessionContext(session_id=session_id, user_id=binding.subject_id)
         if self.storefront.session_cart_id(session_id) != cart_id:
             raise PaymentConflict("paid cart is no longer attached to its session")
@@ -303,17 +333,21 @@ class HostContext:
             customer = await self.store.call(lambda c: c.customers.get(customer_id))
             if customer is None:
                 raise RuntimeError("payment customer no longer exists")
-            checkout_result = await self.commit_cart(
-                session_id=session_id,
-                cart_id=payment["cart_id"],
-                address=build_cart_address(customer.email, **address_data),
-                correlation_id=correlation_id,
-                paid_cart_digest=payment["cart_digest"],
-            )
+            checkout_result = await self._placed_order(payment["cart_id"], correlation_id)
+            if checkout_result is None:
+                checkout_result = await self.commit_cart(
+                    session_id=session_id,
+                    cart_id=payment["cart_id"],
+                    address=build_cart_address(customer.email, **address_data),
+                    correlation_id=correlation_id,
+                    paid_cart_digest=payment["cart_digest"],
+                    stablecoin_payment_id=payment_id,
+                )
             payment = await self.stablecoin_payments.transition(
                 payment_id,
                 session_id,
-                {"checkout_committing"},
+                # A duplicate request may have recorded the same order first.
+                {"checkout_committing", "completed"},
                 "completed",
                 order_number=checkout_result["order_number"],
                 checkout_receipt_json=json.dumps(
@@ -321,7 +355,13 @@ class HostContext:
                 ),
                 last_error=None,
             )
-        except Exception:
+        except Exception as error:
+            if resume and isinstance(error, HTTPException) and error.status_code == 503:
+                # Too busy to commit just now, which says nothing about the payment.
+                # It stays `checkout_committing` for the shopper's retry to re-enter
+                # (and stale-commit recovery parks it if no retry comes); parking it
+                # here could also park a commit another request is still finishing.
+                raise
             await self.stablecoin_payments.transition(
                 payment_id,
                 session_id,
@@ -331,6 +371,34 @@ class HostContext:
             )
             raise
         return payment, checkout_result
+
+    async def _placed_order(self, cart_id: str, correlation_id: str) -> dict[str, Any] | None:
+        """The order a stablecoin payment's cart already became, or ``None``.
+
+        An earlier attempt can place the order and fail before recording it. No quote
+        is issued for a completed cart and no other rail can commit a cart a settled
+        transfer stands against, so a completed cart here is this payment's own order.
+        It is read back from the kernel, which replays the receipt; checking stock
+        again would count the order's own units against it.
+        """
+
+        def read_cart(c: Any) -> Any:
+            return c.carts.get(cart_id)
+
+        async with self.storefront.cart_guard(cart_id):
+            cart = await self.store.call(read_cart)
+            if cart is None or str(cart.status).lower() != "completed":
+                return None
+            receipt = await self.kernel.execute(
+                "checkout.commit",
+                {"cart_id": cart_id},
+                idempotency_key=f"checkout-{cart_id}",
+                correlation_id=correlation_id,
+            )
+        order_number = (receipt.result or {}).get("order_number")
+        if not receipt.ok or not order_number:
+            raise RuntimeError("the cart was checked out but its order could not be confirmed")
+        return {"order_number": order_number, "receipt": receipt.model_dump(mode="json")}
 
     async def complete_card_payment(
         self, payment_id: str, *, correlation_id: str
