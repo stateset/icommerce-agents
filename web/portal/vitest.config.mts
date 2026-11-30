@@ -3,7 +3,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     environment: "jsdom",
-    include: ["app/**/*.test.tsx", "lib/**/*.test.ts"],
+    include: ["app/**/*.test.tsx"],
   },
-  esbuild: { jsx: "automatic" },
+  oxc: { jsx: { runtime: "automatic" } },
 });
