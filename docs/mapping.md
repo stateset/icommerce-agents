@@ -83,7 +83,7 @@ change, and `EngineMerchant.apply_change` persists it with the change record:
 
 It is set once, at apply time, from what actually happened — never inferred from
 `guardrail_notes` prose, so a wording change cannot make evidence disappear.
-`staging.load_evidence` reads it back, and `host/app.py` attaches it to the
+`staging.load_evidence` reads it back, and `host/merchant_routes.py` attaches it to the
 `change_update` event the portal renders (`tests/test_host_evidence.py`). `GET
 /merchant/changes` attaches the same stored evidence to a session-scoped list of staged
 and applied changes, for the portal to render on load with no chat turn.
@@ -152,8 +152,10 @@ combination with something the store owns, and keeping the two in one class is w
 stops a second write path being added that forgets.
 
 `scripts/check.py` scans `engine_backend/*.py` for every function containing
-`sqlite3.connect(` and fails if this file does not name it — currently `write_sql`,
-`_pin_connection`, and `readonly_sql` — so a new direct-SQL path cannot appear silently.
+`sqlite3.connect(` and fails if this file does not name it — currently `write_sql_many`
+(wrapped by `write_sql`), `_pin_connection`, and `readonly_sql` — so a new direct-SQL
+path cannot appear silently. Multi-item price updates and promotions batch their
+statements into a single `write_sql_many` transaction so partial failures roll back.
 
 ### Two SQLite libraries, one file: why the store pins a connection
 
@@ -288,20 +290,20 @@ or leaves a diagnostic connection open beside the store, reads correct values wi
 pin off and proves nothing. Any reproduction must open nothing except the store's own
 connection and the transient read under test.
 
-Three things about a second process are true and are *not* what the pin covers:
+Two things about a second process are true and are *not* what the pin covers:
 
 - The `"direct_sql"` lock is an `asyncio` lock, so it orders direct-SQL writes only
   within one process. Two processes writing at once are ordered by SQLite's own file
-  lock and wait on the `busy_timeout` `write_sql` sets, not by that lock.
-- `EngineMerchant._approved` is an in-memory set, and it is the gate `apply_change`
-  checks before any write. Staged changes live in `custom_objects` and so are shared
-  across processes, but the host approval that authorises applying one is not: an
-  approval granted in one process does not authorise an apply in another, and does not
-  survive a restart. This is the per-process item with the most riding on it, and the one
-  a reader is most likely to assume is shared.
+  lock and wait on the `busy_timeout` `write_sql_many` sets, not by that lock. The one
+  lock that does reach a second process is `EngineStore.exclusive` (an advisory `flock`
+  on `<db>.lock`), which applying and discarding a staged change run under.
 - The rest of the in-memory state beside the store is per process by construction:
   `EngineStore._bindings` and `EngineStorefront._cart_ids`. A session belongs to the
-  process that opened it.
+  process that opened it. (Host approvals for staged merchant changes are persisted in
+  SQLite as `change_approval` custom objects with operator, timestamp, and item digest,
+  so approvals survive restarts and are shared across processes — e.g. approving via
+  `POST /merchant/changes/{id}/approve` or `scripts/approve.py` authorizes an MCP
+  server or restarted host to apply the change.)
 
 This was verified against the schema and triggers directly, not assumed:
 `PRAGMA table_info` on `products` and `product_variants` shows neither table has a

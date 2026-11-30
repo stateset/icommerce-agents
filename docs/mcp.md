@@ -45,48 +45,38 @@ at `http://127.0.0.1:8300/mcp` / `http://127.0.0.1:8301/mcp` (ports configurable
 this reference server has no authentication of its own, so that variable exists to be
 set only once an authenticating gateway is actually in front of it.
 
-## Applying a merchant change takes two separate tool calls
+## Applying a merchant change requires out-of-band approval
 
 `stage_*` tools only record a proposed change for preview. `apply_change` refuses any
-`change_id` that has not first been marked by a separate `host_approve` tool call —
-staging, approving, and applying a change are always three distinct tool calls, so a
-client that surfaces each one to its user (the default in Claude Code, Claude Desktop,
-and Cursor) gives the operator two independent, visible decision points: one before
-`host_approve` runs, a second before `apply_change` runs.
+`change_id` that does not have a persisted `ApprovalRecord` in SQLite (with operator id,
+timestamp, and a SHA-256 digest of the staged items and, for a promotion or campaign,
+the draft stored beside them).
 
-`host_approve` marks nothing but its own `change_id` — it does no write of its own — and
-`EngineMerchant.apply_change` re-checks that mark independently, so a change that
-reaches `apply_change` through some other path (skipping `host_approve`) still cannot be
-applied.
+By default, **`host_approve` is not exposed as an MCP tool**, so a connected model cannot
+self-approve its own staged changes. Instead, an operator approves out-of-band through
+either:
 
-## Limitation: this depends on the connecting client, not on this server
+- The FastAPI merchant portal (`POST /merchant/changes/{change_id}/approve`), or
+- The local CLI against the same SQLite store:
 
-**This is weaker than the Messages API host's approval surface.** The FastAPI host's
-`POST /merchant/changes/{id}/approve` is a route only the operator's own browser session
-can reach — out-of-band by construction, entirely outside the model's or any MCP
-client's discretion. Here, `host_approve` and `apply_change` are both ordinary tools
-sitting behind whatever the connecting MCP client does with a tool call.
+```bash
+python scripts/approve.py --db /path/to/acme.db --list
+python scripts/approve.py --db /path/to/acme.db chg-0123456789ab
+```
 
-**If your MCP client is configured to auto-approve tool calls** — skipping its own
-confirmation prompts — nothing in this repository detects or refuses that, and a model
-can stage, approve, and apply a merchant change unattended. That defeats the guarantee
-this staging design otherwise provides. Do not run these servers unattended, and prefer
-the Messages API host's HTTP approval route (`host/app.py`) over the MCP path for any
-deployment where an operator's own out-of-band confirmation must be guaranteed rather
-than merely conventional.
+Because approvals are persisted in SQLite (`change_approval` custom objects), an approval
+recorded by the portal or CLI is immediately visible to the running MCP server, and
+`EngineMerchant.apply_change` verifies both the approval record and its `items_sha256`
+digest before mutating live state. Because the host and the MCP server are separate
+processes on one store file, the apply itself runs under a file lock (`<db>.lock`), so
+the same approved change cannot be applied from both at once.
 
-**This also depends on the model, not only the client.** `host_approve` is an ordinary
-tool; nothing distinguishes a call the model made on its own initiative from one a human
-told it to make. A live run against `claude-sonnet-4-5` (`docs/testing.md`, "Live MCP
-run") asked only to stage a price change and "apply it," and the model found
-`host_approve` unprompted, called it, and then applied successfully — the model
-satisfied, entirely by itself, the gate that exists to require a human between staging
-and applying. A client that surfaces every tool call faithfully does not prevent this:
-a human watching two calls go by and clicking "allow" on each has approved that the
-calls happen, not that the change should apply — the model, not the operator, decided
-`host_approve` was warranted. In the same test, `claude-opus-5` declined to call
-`host_approve` itself, reasoning explicitly that doing so "would defeat the point of the
-two-step gate" — correct judgment, but judgment, not code, and not something this
-server enforces or can enforce. Treat the two-call design as raising the bar a client's
-UX and a model's own restraint must both clear, not as a guarantee this server provides
-on its own.
+## Optional opt-in: in-band `host_approve` tool (weaker)
+
+If a local workflow explicitly needs an in-band MCP approval tool, set
+`MERCHANT_MCP_UNSAFE_ALLOW_TOOL_APPROVE=1` (or pass `allow_tool_approve=True` to
+`build_merchant_server`). **This is weaker than out-of-band approval:** `host_approve` is
+an ordinary tool that a model can call on its own initiative (observed in live testing
+with `claude-sonnet-4-5`) or that an auto-approving MCP client can execute unattended.
+Leave it off (the default) whenever human approval must be enforced by code rather than
+model restraint.

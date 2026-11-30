@@ -40,9 +40,11 @@ id. The first two protect you from the model. The third holds against anything.
 
 `python scripts/run_demo.py --web --tour` produces this contrast live, with no API key:
 it drives the checkout over the real routes, and both merchant applies go through the
-same backend the host wires up — staging and applying a merchant change have no route
-without a model. Both web apps render the result on load from `GET /shopping/orders`
-and `GET /merchant/changes`.
+same backend the host wires up — *staging* a merchant change has no route without a
+model, so the tour stages through the backend directly; approving and applying one do
+(`POST /merchant/changes/{id}/approve`, then `.../apply`), which is what the portal's
+buttons call. Both web apps render the result on load from `GET /shopping/orders` and
+`GET /merchant/changes`.
 
 ## Layout
 
@@ -58,8 +60,10 @@ and `GET /merchant/changes`.
   file.
 - `config/` — `kernel-policy.json` and `kernel-principal.json`, the host-owned files
   the kernel checks every governed command against; never model input.
-- `host/` — the FastAPI host: one engine store, both agents, session binding, the
-  checkout route, and the merchant approval route.
+- `host/` — the FastAPI host: `app.py` wires one engine store and both agents into a
+  `Deployment` (`deployment.py`, which also owns session binding); `shopping_routes.py`
+  has the cart and checkout routes, `merchant_routes.py` the approval, apply, discard
+  and refund routes; `sessions.py` holds the per-session chat state.
 - `mcp_servers/` — `shopping.py` and `merchant.py`, the two MCP servers over the same
   backends and gates as the host.
 - `web/storefront/` and `web/portal/` — Next.js chat UIs against the host's
@@ -106,12 +110,22 @@ correct."
 
 ## Where the interfaces are
 
-- `POST /shopping/session`, `POST /shopping/chat`, `POST /shopping/cart/add`,
-  `POST /shopping/checkout`, `GET /shopping/cart`, `GET /shopping/orders`,
-  `POST /merchant/session`, `POST /merchant/chat`, `POST /merchant/changes/{id}/approve`,
-  `GET /merchant/changes`, `GET /capabilities`, `GET /healthz` — `host/app.py`. The `GET`
-  routes are reads (`GET /capabilities` excepted) behind the same 401 gate as every
-  other route — `GET /shopping/cart` and `GET /merchant/changes` are session-scoped,
+- Shopping: `POST /shopping/session`, `POST /shopping/chat`, `POST /shopping/cart/add`,
+  `POST /shopping/cart/update`, `POST /shopping/cart/remove`, `GET /shopping/cart`,
+  `POST /shopping/checkout`, `GET /shopping/orders`. Merchant: `POST /merchant/session`,
+  `POST /merchant/chat`, `GET /merchant/changes`, `POST /merchant/changes/{id}/approve`,
+  `POST /merchant/changes/{id}/apply`, `POST /merchant/changes/{id}/discard`,
+  `GET /merchant/payments`, `POST /merchant/payments/{id}/refund`. Neither role:
+  `GET /capabilities`, `GET /healthz`. In `host/shopping_routes.py`,
+  `host/merchant_routes.py` and `host/app.py`; `scripts/check.py` fails if a route is
+  added there and not here. **By default nothing here authenticates a caller**:
+  `POST /merchant/session` hands out the operator binding to whoever asks, and that
+  session can approve, apply and refund. `run_demo.py` therefore listens on loopback
+  unless given `--host`, and setting `MERCHANT_OPERATOR_TOKEN` makes that route require
+  the token as a bearer credential (the portal prompts for it) — see "What the host
+  does not do" in `docs/enforcement.md`. The `GET`
+  routes are reads (`GET /capabilities` and `GET /healthz` excepted) behind the same
+  401 gate as every other route — `GET /shopping/cart` and `GET /merchant/changes` are session-scoped,
   while `GET /shopping/orders` is customer-scoped, so any session bound to the seeded
   customer sees that customer's orders — and both web apps use them to render live
   store state.

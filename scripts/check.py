@@ -1,6 +1,6 @@
 """Drift check: exits non-zero when the code and the documentation about it disagree.
 
-Four checks:
+Six checks:
 
 1. Neither engine backend (`EngineStorefront`, `EngineMerchant`) has an unimplemented
    abstract method left over -- `__abstractmethods__` must be empty on both.
@@ -16,6 +16,9 @@ Four checks:
    is check 3's drift class one level up: a module added without a line about it
    anywhere is how `custom_objects.py` and `listings.py` reached a release candidate
    undocumented.
+6. Every route a module in `host/` registers is named in `README.md` as `METHOD /path`. The
+   README once said applying a change "has no route without a model" while the host
+   had grown one, along with a refund route.
 """
 
 from __future__ import annotations
@@ -30,6 +33,9 @@ ROOT = Path(__file__).resolve().parent.parent
 MAPPING = ROOT / "docs" / "mapping.md"
 README = ROOT / "README.md"
 ENGINE_BACKEND = ROOT / "engine_backend"
+HOST_ROUTE_FILES = sorted((ROOT / "host").glob("*.py"))
+
+ROUTE_RE = re.compile(r'@(?:app|router)\.(get|post|put|patch|delete)\(\s*"([^"]+)"')
 
 SUBMODULE_COMMIT_RE = re.compile(r"submodule-commit:\s*([0-9a-f]{40})")
 
@@ -169,12 +175,27 @@ def check_modules_documented() -> list[str]:
     return problems
 
 
+def check_routes_documented() -> list[str]:
+    """Every route the host registers is named in `README.md`, written the way the
+    README writes them: `POST /merchant/changes/{id}/approve`, with any path parameter
+    shortened to `{id}`."""
+    readme = README.read_text() if README.is_file() else ""
+    problems = []
+    source = "\n".join(path.read_text() for path in HOST_ROUTE_FILES)
+    for method, path in ROUTE_RE.findall(source):
+        route = f"{method.upper()} {re.sub(r'{[^}]+}', '{id}', path)}"
+        if f"`{route}`" not in readme:
+            problems.append(f"host route {route} is not named in README.md")
+    return problems
+
+
 def main() -> int:
     problems: list[str] = []
     problems += check_no_abstract_methods()
     problems += check_submodule_commit()
     problems += check_sql_paths_documented()
     problems += check_modules_documented()
+    problems += check_routes_documented()
 
     if problems:
         print("scripts/check.py found drift:")

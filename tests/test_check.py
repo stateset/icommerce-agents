@@ -36,3 +36,24 @@ def test_check_fails_on_an_undocumented_engine_backend_module(tmp_path, monkeypa
     problems = check.check_modules_documented()
     assert len(problems) == 1
     assert "undocumented.py" in problems[0]
+
+
+def test_check_fails_on_a_route_the_readme_does_not_name(tmp_path, monkeypatch):
+    """The route check has to be able to fail too: five routes were added to the host
+    once with the README still saying an apply had no route at all."""
+    from scripts import check
+
+    app = tmp_path / "app.py"
+    app.write_text(
+        '@app.get("/healthz")\nasync def a(): ...\n'
+        '@router.post("/merchant/changes/{change_id}/apply")\nasync def b(): ...\n'
+    )
+    readme = tmp_path / "README.md"
+    readme.write_text("`GET /healthz` is the only route.\n")
+    monkeypatch.setattr(check, "HOST_ROUTE_FILES", [app])
+    monkeypatch.setattr(check, "README", readme)
+
+    problems = check.check_routes_documented()
+
+    assert len(problems) == 1
+    assert "POST /merchant/changes/{id}/apply" in problems[0]

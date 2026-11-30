@@ -52,34 +52,34 @@ activity-log entry, with no kernel receipt at all. It does not govern merchandis
 ### Which of the five are reachable, and from where
 
 `KernelClient.execute` is called from exactly three places in this repo:
-`engine_backend/apply.py`, `host/app.py`, and `scripts/denials.py`. Taking the five
+`engine_backend/apply.py`, `host/`, and `scripts/denials.py`. Taking the five
 enabled commands one at a time:
 
 | Command | Issued from | Reachable in a running deployment? |
 |---|---|---|
 | `inventory.item.create` | `engine_backend/apply.py` (restock of a SKU with no inventory item) | **Yes** — an applied, approved staged change reaches it |
-| `checkout.commit` | `host/app.py`'s `POST /shopping/checkout` | **Yes** — a human click on the host route |
-| `payments.create_refund` | `scripts/denials.py`, `tests/test_kernel.py` | No — script and test only |
+| `checkout.commit` | `host/shopping_routes.py`'s `POST /shopping/checkout` | **Yes** — a human click on the host route |
+| `payments.create_refund` | `host/merchant_routes.py`'s `POST /merchant/payments/{id}/refund`, `scripts/denials.py`, `tests/test_kernel.py` | **Yes** — operator-initiated on the merchant portal and host route (no agent tool reaches it) |
 | `payments.create` | `tests/test_kernel.py` | No — test only |
 | `products.create` | nowhere | No — no code path issues it as a kernel command at all |
 
-The bottom three are the honest part of this section. There is no host route and no
-agent tool in this repo that issues a refund: `host/app.py` has no refund endpoint, and
-no `MerchantBackend`/`StorefrontBackend` method calls `payments.create_refund`. Nothing
-issues `payments.create` outside `tests/test_kernel.py`, which uses it as the simplest
-governed command to assert a sealed receipt against. And nothing issues `products.create`
-as a kernel command at all — `engine_backend/seed.py` creates the seeded catalog through
-`commerce.products.create` on the binding, which is an ungoverned write like every other
-binding call in this repo, and does not pass through the policy.
+The bottom two are the honest part of this section. Nothing issues `payments.create`
+outside `tests/test_kernel.py`, which uses it as the simplest governed command to assert
+a sealed receipt against. And nothing issues `products.create` as a kernel command at all
+— `engine_backend/seed.py` creates the seeded catalog through `commerce.products.create`
+on the binding, which is an ungoverned write like every other binding call in this repo,
+and does not pass through the policy. `payments.create_refund` is reachable only from the
+operator's out-of-band HTTP route (`POST /merchant/payments/{id}/refund`) and the portal's
+governed refund panel — never from a model tool call — with host-built operator approval
+evidence.
 
-So two of the five grants are policy with no code path behind them, and a third is
-exercised only by a script and a test. They are kept in `config/kernel-policy.json`
-because the policy file is this deployment's declared subset of the engine's governed
-set, and the point this document exists to make is precisely the gap between what the
-engine governs and what a chat turn can reach — a policy trimmed to only the reachable
-commands would state the smaller claim by hiding the larger one. Do not infer a refund
-flow, a payment flow, or a product-creation flow from their presence in the policy or in
-the denial demo: this repo shows those commands are governed, not that they are reachable.
+So two of the five grants are policy with no code path behind them. They are kept in
+`config/kernel-policy.json` because the policy file is this deployment's declared subset
+of the engine's governed set, and the point this document exists to make is precisely the
+gap between what the engine governs and what a chat turn can reach — a policy trimmed to
+only the reachable commands would state the smaller claim by hiding the larger one. Do not
+infer a payment-creation flow or a product-creation flow from their presence in the
+policy: this repo shows those commands are governed, not that they are reachable.
 `tests/test_kernel.py` fails if a command in the policy is not accounted for in this
 table, so a grant added later cannot go undisclosed.
 
@@ -107,7 +107,7 @@ this stack stops an unreviewed merchandising write.
 | Apply a listing content update | same as above | none — `write_merchandising` custom object; direct SQL for `description` | activity-log id |
 | Apply a promotion | same as above | none — direct SQL price update(s) + `promotion` custom object | activity-log id |
 | Apply a campaign | same as above | none — `campaign` custom object | activity-log id |
-| Refund | (issued only as a governed command — no tool in this repo issues a refund directly) | `payments.create_refund` (`requires_approval: true` in policy) | sealed kernel receipt, or an `agent-layer: blocked` outcome if attempted without approval evidence |
+| Refund | no agent tool issues one — `POST /merchant/payments/{id}/refund` is an operator-clicked host route that builds the approval evidence from the session's operator | `payments.create_refund` (`requires_approval: true` in policy) | sealed kernel receipt, or an `agent-layer: blocked` outcome if attempted without approval evidence |
 
 A "sealed kernel receipt" means `Receipt.sealed is True` and `Receipt.status ==
 "succeeded"` — parsed from the engine's own JSON, not synthesized locally
@@ -141,6 +141,60 @@ process's life; and the pin holds that share only because it reads a table, not 
 because it opens a connection. `docs/mapping.md` has the mechanism, the measurements, and
 why the symptom appears on some Python SQLite builds and not others. Anything that
 weakens the pin makes this workaround unsound again, whatever the schema says.
+
+## What `apply_change` holds on its own
+
+Everything but one row of the table above is ungoverned, so for those writes
+`EngineMerchant.apply_change` is the last check there is. Four things it refuses,
+whichever path reached it (`tests/test_apply_integrity.py`):
+
+- **A stale change.** A staged price or status change records the value it expected to
+  replace, and the guardrails measure a price move from that recorded value. If the live
+  value has moved since, the apply is refused and the change has to be staged again —
+  otherwise two approved changes, each inside the 20% cap from 219.00, apply in sequence
+  as a 43.9% jump.
+- **A second write.** An apply is several writes — the live state, an activity-log
+  entry, the change's own `APPLIED` status — with no engine transaction across them.
+  `apply_started_at` is written to the change before the first one and removed only by
+  the save that records the apply as done. A change still carrying it is refused, so an
+  apply interrupted after its live write is left visibly unfinished rather than
+  restocked twice. An apply that failed *before* writing anything (`ApplyContext.live_writes
+  == 0`) has the mark cleared and can simply be retried.
+- **A concurrent apply or discard.** Both run under `EngineStore.exclusive`, an advisory
+  `flock` on `<db>.lock` on top of the in-process lock, so the host, an MCP server and a
+  second host on one store file cannot both act on the same change. (POSIX only; on a
+  platform without `fcntl` it falls back to the in-process lock.)
+- **An approval that does not cover what is written.** The approval's digest covers the
+  change's kind, its items, and the promotion or campaign draft stored beside it — a
+  campaign apply writes the draft, not the items. An approval with no digest approves
+  nothing, and a change id that does not exist cannot be approved.
+
+## What the host does not do
+
+- **Authenticate, unless asked to.** Session binding keeps identity out of the model's
+  reach: it is never a tool argument or a request field. It is not a login. By default
+  `POST /merchant/session` gives the operator binding to any caller that can reach the
+  port, and that session can approve, apply and issue refunds. The engine still caps a
+  refund at what was captured; nothing caps who asks. Two things narrow that
+  (`tests/test_host_auth.py`): `scripts/run_demo.py` listens on `127.0.0.1` unless
+  given `--host`, and a host started with `MERCHANT_OPERATOR_TOKEN` set refuses
+  `POST /merchant/session` without `Authorization: Bearer <token>`. `GET /capabilities`
+  reports which mode is in force (`operator_auth: open | required`) and the portal
+  asks for the token when it is required. That is one shared secret for one operator
+  identity — enough to stop an anonymous caller, not a user system: there are no
+  per-operator accounts, the token does not expire, and it travels in clear unless TLS
+  is in front. Shopping sessions are never authenticated; every one binds to the same
+  seeded customer.
+- **Keep a session forever.** A session idle for 12 hours is dropped, along with its
+  cart mapping and chat transcript, and its id answers 401 from then on
+  (`tests/test_session_expiry.py`). Nothing about a session survives a host restart
+  either: bindings live in process memory by design.
+- **Reserve stock.** `checkout.commit` does not look at the stock ledger and this repo
+  drives no reservation flow (above). `POST /shopping/checkout` therefore checks each
+  cart line against `inventory.get_stock` and answers 409 `cart.insufficient_stock`
+  rather than commit an order for more than the store holds. It is a check followed by
+  a commit, not a reservation: two checkouts racing for the last unit can both pass. A
+  SKU with no inventory item at all is untracked and is not checked.
 
 ## The MCP path's approval is weaker than the HTTP host's
 
