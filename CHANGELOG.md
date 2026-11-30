@@ -5,6 +5,8 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-30
+
 ### Fixed
 
 - Checkout no longer oversells. `checkout.commit` allocates stock without checking it
@@ -29,6 +31,11 @@ the authoritative commit-level record; notable operator-visible changes are list
   with an unfinished apply can only be closed through reconciliation.
 - `POST /shopping/cart/add` returns 404 for a product the store does not have, instead
   of 200 with an unchanged cart.
+- The MCP servers can be started by the client. The `mcpServers` block in `docs/mcp.md`
+  gave each server a `command`, but both only spoke streamable HTTP, so a client that
+  spawned one timed out. `STOREFRONT_MCP_TRANSPORT=stdio` / `MERCHANT_MCP_TRANSPORT=stdio`
+  now serves the spawning client over stdio, and the documented block sets it.
+
 ### Added
 
 - `docker compose up --build` runs the host, storefront, portal and keyless tour in one
@@ -38,10 +45,13 @@ the authoritative commit-level record; notable operator-visible changes are list
   origins and the web apps' host URL to match, and names a port that is already in use
   instead of failing inside a child process.
 - `.env.example`.
-- The MCP servers can be started by the client. The `mcpServers` block in `docs/mcp.md`
-  gave each server a `command`, but both only spoke streamable HTTP, so a client that
-  spawned one timed out. `STOREFRONT_MCP_TRANSPORT=stdio` / `MERCHANT_MCP_TRANSPORT=stdio`
-  now serves the spawning client over stdio, and the documented block sets it.
+
+### Security
+
+- `npm audit` reports no advisories, down from 16 (3 critical). Web dependencies are
+  patched within their ranges, including Next.js, `sharp`, `vite` and `zod`, and
+  `vitest` moves from 3 to 5; the vitest configs are now `.mts` files using vite 8's
+  `oxc` JSX option.
 
 ## [0.11.0] - 2026-09-05
 
@@ -168,7 +178,8 @@ the authoritative commit-level record; notable operator-visible changes are list
 - Authenticated same-origin web BFFs, Prometheus metrics, online backups, and hardened
   production configuration validation.
 
-[Unreleased]: https://github.com/stateset/icommerce-agents/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/stateset/icommerce-agents/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/stateset/icommerce-agents/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/stateset/icommerce-agents/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/stateset/icommerce-agents/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/stateset/icommerce-agents/compare/v0.8.0...v0.9.0
