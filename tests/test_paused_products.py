@@ -185,3 +185,25 @@ def test_a_quote_is_not_issued_for_a_bag_holding_a_paused_product(client):
 
     assert refused.value.status_code == 409
     assert refused.value.detail["error_code"] == "cart.unavailable_product"
+
+
+def test_a_variant_the_engine_has_withdrawn_is_not_offered(client):
+    """The engine's own variant listing leaves inactive variants out, and it refuses to
+    sell one; the direct read that stands in for that listing must agree."""
+    headers = _shopper(client)
+    store = client.app.state.context.store
+    asyncio.run(store.write_sql("UPDATE product_variants SET is_active = 0 WHERE sku = ?", (SKU,)))
+
+    session = client.app.state.context.bound_shopping_context(headers["X-Session-Id"])
+    details = asyncio.run(
+        client.app.state.context.storefront.get_product_details(session, "TENT-RIDGE-GRN")
+    )
+    family = asyncio.run(
+        client.app.state.context.storefront.search_products(session, "ridgeline", None, 5)
+    )
+
+    assert details is not None, "the other variant is still sold"
+    assert family and all(SKU != product.product_id for product in family)
+    from engine_backend.catalog import catalog_rows
+
+    assert SKU not in [row.variant.sku for row in asyncio.run(catalog_rows(store))]
