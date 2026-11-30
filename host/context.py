@@ -25,7 +25,12 @@ from shopping_agent.types import ShoppingSessionContext, ShoppingSessionState
 from shopping_agent_runtime import ShoppingAgent
 from stateset_embedded import CartAddress
 
-from engine_backend.cards import CardConfig, CardPayments
+from engine_backend.cards import (
+    COMMIT_STALE_SECONDS,
+    PAID_STALE_SECONDS,
+    CardConfig,
+    CardPayments,
+)
 from engine_backend.kernel import KernelClient
 from engine_backend.merchant import EngineMerchant
 from engine_backend.stablecoins import (
@@ -149,12 +154,26 @@ class HostContext:
         address: CartAddress,
         correlation_id: str,
         paid_cart_digest: str | None = None,
+        card_payment_id: str | None = None,
     ) -> dict[str, Any]:
         """The one path that completes an order: ``checkout.commit`` in the kernel.
 
         ``paid_cart_digest`` is the cart digest a settled payment was quoted against;
         when given, the cart must still be that cart at the moment it is committed.
+        ``card_payment_id`` names the card payment this commit is for. A cart the card
+        rail has taken money against can only be committed for that payment: checked
+        out any other way, the shopper would pay twice, and the card payment would
+        later be credited with an order it did not pay for.
         """
+        in_flight = await self.card_payments.in_flight_for_cart(cart_id)
+        if in_flight is not None and in_flight != card_payment_id:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error_code": "cart.payment_in_progress",
+                    "error_message": "a card payment for this cart is still being settled",
+                },
+            )
 
         def set_address(c: Any) -> None:
             c.carts.set_shipping_address(cart_id, address)
@@ -315,10 +334,20 @@ class HostContext:
         reason, for the operator to refund or retry, and returns that record. Money is
         never left in ``committing`` and never becomes an order it was not paid for.
         """
+        came_from = (await self.card_payments.get(payment_id))["state"]
         payment = await self.card_payments.transition(
             payment_id, {"paid", "paid_unfulfilled"}, "committing"
         )
         try:
+            cart_id = payment["cart_id"]
+
+            def read_cart(c: Any) -> Any:
+                return c.carts.get(cart_id)
+
+            cart = await self.store.call(read_cart)
+            if cart is None or str(cart.status).lower() == "completed":
+                # Replaying that commit would hand this payment someone else's order.
+                raise RuntimeError("this cart was already checked out; the payment has no order")
             address_data = json.loads(payment["shipping_address_json"])
             customer_id = payment["customer_id"]
             customer = await self.store.call(lambda c: c.customers.get(customer_id))
@@ -326,16 +355,23 @@ class HostContext:
                 raise RuntimeError("payment customer no longer exists")
             checkout_result = await self.commit_cart(
                 session_id=payment["session_id"],
-                cart_id=payment["cart_id"],
+                cart_id=cart_id,
                 address=build_cart_address(customer.email, **address_data),
                 correlation_id=correlation_id,
                 paid_cart_digest=payment["cart_digest"],
+                card_payment_id=payment_id,
             )
         except HTTPException as error:
             if error.status_code == 503:
-                await self.card_payments.transition(payment_id, {"committing"}, "paid")
+                # Back to where it was: a webhook's `paid` is retried by the provider,
+                # an operator's `paid_unfulfilled` stays in their queue.
+                await self.card_payments.transition(payment_id, {"committing"}, came_from)
                 raise
             return await self._park_card_payment(payment_id, error.detail)
+        except KeyError:
+            return await self._park_card_payment(
+                payment_id, "the shopping session no longer exists"
+            )
         except Exception as error:
             return await self._park_card_payment(payment_id, error)
         return await self.card_payments.transition(
@@ -360,47 +396,72 @@ class HostContext:
         and the payment is parked for the operator to retry or refund. Either way the
         money stops being invisible.
         """
-        for payment_id in await self.card_payments.stranded(store_id):
+        for payment_id in await self.card_payments.stranded(store_id, "paid", PAID_STALE_SECONDS):
+            # The provider reported it, the host was too busy to commit, and the
+            # provider has stopped retrying. The operator can retry or refund it.
             try:
-                payment = await self.card_payments.get(payment_id)
-                cart_id = payment["cart_id"]
-
-                def read_cart(c: Any, cart_id: str = cart_id) -> Any:
-                    return c.carts.get(cart_id)
-
-                cart = await self.store.call(read_cart)
-                if cart is None or str(cart.status).lower() != "completed":
-                    await self._park_card_payment(
-                        payment_id, "the host stopped before the order was placed"
-                    )
-                    continue
-                receipt = await self.kernel.execute(
-                    "checkout.commit",
-                    {"cart_id": cart_id},
-                    idempotency_key=f"checkout-{cart_id}",
-                    correlation_id=correlation_id,
-                )
-                order_number = (receipt.result or {}).get("order_number")
-                if not receipt.ok or not order_number:
-                    await self._park_card_payment(
-                        payment_id,
-                        "the cart was checked out but its order could not be confirmed: "
-                        f"{receipt.error_message or receipt.status}",
-                    )
-                    continue
                 await self.card_payments.transition(
                     payment_id,
-                    {"committing"},
-                    "completed",
-                    order_number=order_number,
-                    checkout_receipt_json=json.dumps(
-                        receipt.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
-                    ),
-                    last_error=None,
+                    {"paid"},
+                    "paid_unfulfilled",
+                    last_error="paid but not ordered: the order was never attempted",
                 )
-                logger.warning("card payment %s recovered as completed", payment_id)
+            except PaymentConflict:
+                continue
+        for payment_id in await self.card_payments.stranded(
+            store_id, "committing", COMMIT_STALE_SECONDS
+        ):
+            try:
+                await self._recover_stranded_commit(payment_id, correlation_id)
             except PaymentConflict:
                 continue  # another request settled it first
+            except Exception:
+                # One payment that cannot be recovered must not hide the others.
+                logger.exception("card payment %s could not be recovered", payment_id)
+
+    async def _recover_stranded_commit(self, payment_id: str, correlation_id: str) -> None:
+        payment = await self.card_payments.get(payment_id)
+        cart_id = payment["cart_id"]
+
+        def read_cart(c: Any) -> Any:
+            return c.carts.get(cart_id)
+
+        # Under the cart's guard: a commit still running holds it, and is not judged
+        # until it has finished.
+        async with self.storefront.cart_guard(cart_id):
+            cart = await self.store.call(read_cart)
+            if cart is None or str(cart.status).lower() != "completed":
+                await self._park_card_payment(
+                    payment_id, "the host stopped before the order was placed"
+                )
+                return
+            # No other rail can have completed this cart while the payment was in
+            # flight (`commit_cart` refuses), so the completed cart is this payment's.
+            receipt = await self.kernel.execute(
+                "checkout.commit",
+                {"cart_id": cart_id},
+                idempotency_key=f"checkout-{cart_id}",
+                correlation_id=correlation_id,
+            )
+        order_number = (receipt.result or {}).get("order_number")
+        if not receipt.ok or not order_number:
+            await self._park_card_payment(
+                payment_id,
+                "the cart was checked out but its order could not be confirmed: "
+                f"{receipt.error_message or receipt.status}",
+            )
+            return
+        await self.card_payments.transition(
+            payment_id,
+            {"committing"},
+            "completed",
+            order_number=order_number,
+            checkout_receipt_json=json.dumps(
+                receipt.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+            ),
+            last_error=None,
+        )
+        logger.warning("card payment %s recovered as completed", payment_id)
 
     async def _park_card_payment(self, payment_id: str, reason: Any) -> dict[str, Any]:
         if isinstance(reason, dict):

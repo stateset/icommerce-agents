@@ -168,6 +168,7 @@ def test_a_store_from_before_statuses_mattered_is_published_when_opened(engine_d
     del store
     with sqlite3.connect(path) as connection:
         connection.execute("UPDATE products SET status = 'draft'")
+        connection.execute("DELETE FROM icommerce_agent_repairs")
 
     reopened = EngineStore(path)
 
@@ -187,3 +188,19 @@ def test_a_draft_in_a_store_that_has_published_products_stays_a_draft(engine_db)
     del store
 
     assert EngineStore(path).commerce.products.get(draft.id).status == "draft"
+
+
+def test_an_old_store_that_already_had_one_active_product_is_still_published(engine_db):
+    """Older versions wrote `active` when a merchant reactivated a listing, so a legacy
+    store can hold one active product among drafts that were all on sale."""
+    path = engine_db("legacy.db")
+    store = EngineStore(path)
+    keep = store.commerce.products.list()[0].id
+    del store
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE products SET status = 'draft' WHERE id != ?", (keep,))
+        connection.execute("DELETE FROM icommerce_agent_repairs")
+
+    reopened = EngineStore(path)
+
+    assert {product.status for product in reopened.commerce.products.list()} == {"active"}

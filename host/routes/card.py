@@ -12,6 +12,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from engine_backend.cards import (
     CardProviderError,
     public_card_payment,
+    retry_allowed,
     verify_stripe_signature,
 )
 from engine_backend.stablecoins import PaymentConflict, PaymentNotFound
@@ -55,6 +56,10 @@ def build_router(ctx: HostContext) -> APIRouter:
         # Nobody is sent to pay for stock the store does not hold. The cart's hold is
         # restarted so it covers the time the shopper is away; if it lapses and the
         # stock goes anyway, the commit behind the webhook parks the payment.
+        cart = await store.call(lambda c: c.carts.get(cart_id))
+        if cart is None or str(cart.status).lower() == "completed":
+            raise HTTPException(status_code=409, detail="this cart was already checked out")
+        await ctx.require_sellable(cart_id)
         await ctx.require_stock(cart_id)
         await storefront.refresh_cart_holds(cart_id)
         customer = await store.call(lambda c: c.customers.get(binding.subject_id))
@@ -202,6 +207,8 @@ def build_router(ctx: HostContext) -> APIRouter:
                 raise PaymentNotFound(payment_id)
             if payment["state"] != "paid_unfulfilled":
                 raise PaymentConflict(f"card payment is {payment['state']}")
+            if not retry_allowed(payment):
+                raise PaymentConflict("the amount paid did not match the order; refund it instead")
             payment = await ctx.complete_card_payment(
                 payment_id, correlation_id=http_request.state.request_id
             )

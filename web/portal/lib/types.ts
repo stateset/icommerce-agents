@@ -132,5 +132,6 @@ export interface CardPayment {
   currency: string;
   order_number: string | null;
   refundable: boolean;
+  retryable: boolean;
   last_error: string | null;
 }

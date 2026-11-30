@@ -46,7 +46,9 @@ export function CardPayments({
     await refresh();
   }
 
-  const parked = payments.filter((payment) => payment.state === "paid_unfulfilled");
+  // The host decides what can be done with a payment: a refund that never heard back
+  // can be finished, and a payment for the wrong amount can be refunded but not ordered.
+  const parked = payments.filter((payment) => payment.refundable || payment.retryable);
   if (!enabled || parked.length === 0) return null;
 
   return (
@@ -69,14 +71,16 @@ export function CardPayments({
             >
               Refund in full
             </button>
-            <button
-              type="button"
-              disabled={working === payment.payment_id}
-              title="Tries again to place the order. Works only if the cart is unchanged and the stock is back."
-              onClick={() => void act(payment, retryCardPayment)}
-            >
-              Retry order
-            </button>
+            {payment.retryable ? (
+              <button
+                type="button"
+                disabled={working === payment.payment_id}
+                title="Tries again to place the order. Works only if the cart is unchanged and the stock is back."
+                onClick={() => void act(payment, retryCardPayment)}
+              >
+                Retry order
+              </button>
+            ) : null}
           </div>
         </div>
       ))}

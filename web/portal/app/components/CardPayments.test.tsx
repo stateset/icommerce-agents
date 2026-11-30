@@ -17,9 +17,10 @@ const parked = {
   currency: "USD",
   order_number: null,
   refundable: true,
+  retryable: true,
   last_error: "paid but not ordered: TENT-RIDGE-TAN: 1 in the cart, 0 available",
 };
-const completed = { ...parked, payment_id: "card_2", state: "completed", order_number: "ORD-2", refundable: false, last_error: null };
+const completed = { ...parked, payment_id: "card_2", state: "completed", order_number: "ORD-2", refundable: false, retryable: false, last_error: null };
 
 beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset();
@@ -54,5 +55,14 @@ describe("CardPayments", () => {
     render(<CardPayments enabled sessionId="s" />);
     fireEvent.click(await screen.findByText("Retry order"));
     expect(await screen.findByText("card payment is refunding")).toBeTruthy();
+  });
+
+  it("offers only a refund for a payment that must not be ordered", async () => {
+    const mismatched = { ...parked, retryable: false, last_error: "amount mismatch: provider reported 100 usd" };
+    api.fetchCardPayments.mockResolvedValue([mismatched]);
+    render(<CardPayments enabled sessionId="s" />);
+    expect(await screen.findByText(/amount mismatch/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refund in full" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry order" })).toBeNull();
   });
 });

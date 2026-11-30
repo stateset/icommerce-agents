@@ -95,8 +95,8 @@ payment stays `paid`, so Stripe delivers the event again.
 | `paid` | Stripe reported it paid; commit not yet done |
 | `committing` | The order is being placed |
 | `completed` | Order placed; `order_number` is set |
-| `paid_unfulfilled` | Money received, no order; refund or retry |
-| `refunding` / `refunded` | Refund in progress / returned in full |
+| `paid_unfulfilled` | Money received, no order; refund or retry. A payment for the wrong amount or currency can only be refunded, and the refund returns whatever was actually taken |
+| `refunding` / `refunded` | Refund in progress / returned in full. A refund that never heard back from Stripe stays `refunding`; after two minutes it can be asked for again (same idempotency key), and it can never be ordered |
 | `expired` | The page expired, or the cart changed and a new payment replaced it |
 | `failed` | Stripe refused to create the payment page |
 
@@ -116,6 +116,12 @@ refunds and retries.
   already has (the commit is idempotent per cart, so nothing is placed twice);
   otherwise it is parked as `paid_unfulfilled` to retry or refund. Nothing does this on
   a timer, so it waits until someone looks.
+- **A payment still `paid` after an hour** (the host was too busy when Stripe reported
+  it, and Stripe stopped retrying) is parked the same way, when the operator looks.
+- **A cart with card money against it can only be ordered for that payment.** Until the
+  payment ends in an order or a refund, direct and stablecoin checkout refuse the cart
+  (`cart.payment_in_progress`). A payment that arrives for a cart already checked out
+  another way is parked for refund, never credited to that order.
 - **The hold is 30 minutes by default and Stripe's page lasts 31.** A shopper who pays
   in the last minute can lose the stock to someone else; that payment is parked, not
   oversold.

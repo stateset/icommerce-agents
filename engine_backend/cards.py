@@ -52,12 +52,44 @@ _NOT_TWO_DECIMAL = frozenset(
 # A payment in one of these states still has a claim on its cart.
 # A commit takes well under a second; one still "committing" after this was abandoned.
 COMMIT_STALE_SECONDS = 120
+# The provider retries a webhook the host was too busy for; after this long it has
+# stopped, and a payment still only "paid" is nobody's to finish but the operator's.
+PAID_STALE_SECONDS = 3600
+# Prefix of ``last_error`` on a payment the provider reported for a different amount or
+# currency than was asked. Such a payment can be refunded, never ordered.
+AMOUNT_MISMATCH = "amount mismatch: "
+
+
+def amount_mismatched(payment: dict[str, Any]) -> bool:
+    return str(payment.get("last_error") or "").startswith(AMOUNT_MISMATCH)
+
+
+def _older_than(payment: dict[str, Any], seconds: int) -> bool:
+    return datetime.fromisoformat(payment["updated_at"]) < _utcnow() - timedelta(seconds=seconds)
+
+
+def refund_allowed(payment: dict[str, Any]) -> bool:
+    """A parked payment, or a refund that was started and never heard back from: the
+    refund's idempotency key makes asking again safe."""
+    return payment["state"] == "paid_unfulfilled" or (
+        payment["state"] == "refunding" and _older_than(payment, COMMIT_STALE_SECONDS)
+    )
+
+
+def retry_allowed(payment: dict[str, Any]) -> bool:
+    return payment["state"] == "paid_unfulfilled" and not amount_mismatched(payment)
+
+
 _IN_FLIGHT = ("paid", "committing", "paid_unfulfilled", "refunding")
 _OPERATOR_VISIBLE = ("paid", "committing", "completed", "paid_unfulfilled", "refunding", "refunded")
 
 
 class CardProviderError(RuntimeError):
     """The provider refused the request, or could not be reached."""
+
+
+class CardProviderUnreachable(CardProviderError):
+    """No answer from the provider, so whether it acted is unknown."""
 
 
 @dataclass(frozen=True)
@@ -125,7 +157,7 @@ class CardProvider(Protocol):
     ) -> CheckoutSession: ...
 
     async def refund(
-        self, *, payment_intent: str, amount_minor: int, idempotency_key: str
+        self, *, payment_intent: str, amount_minor: int | None, idempotency_key: str
     ) -> str: ...
 
     async def aclose(self) -> None: ...
@@ -186,7 +218,7 @@ class StripeCheckoutProvider:
                 },
             )
         except httpx.HTTPError as error:
-            raise CardProviderError(
+            raise CardProviderUnreachable(
                 f"could not reach the card provider: {type(error).__name__}"
             ) from error
         try:
@@ -241,12 +273,14 @@ class StripeCheckoutProvider:
             raise CardProviderError("card provider returned a session without an id or url")
         return CheckoutSession(id=session_id, url=url)
 
-    async def refund(self, *, payment_intent: str, amount_minor: int, idempotency_key: str) -> str:
-        document = await self._post(
-            "/v1/refunds",
-            {"payment_intent": payment_intent, "amount": str(amount_minor)},
-            idempotency_key,
-        )
+    async def refund(
+        self, *, payment_intent: str, amount_minor: int | None, idempotency_key: str
+    ) -> str:
+        """``amount_minor`` of ``None`` returns whatever the payment actually took."""
+        form = {"payment_intent": payment_intent}
+        if amount_minor is not None:
+            form["amount"] = str(amount_minor)
+        document = await self._post("/v1/refunds", form, idempotency_key)
         refund_id = document.get("id")
         if not isinstance(refund_id, str):
             raise CardProviderError("card provider returned a refund without an id")
@@ -385,18 +419,32 @@ class CardLedger:
         finally:
             connection.close()
 
-    def stranded(self, store_id: str, older_than_seconds: int) -> list[str]:
-        """Payments left in ``committing`` for longer than a commit can take: the host
-        that claimed them stopped before it could say how the commit ended."""
+    def stranded(self, store_id: str, state: str, older_than_seconds: int) -> list[str]:
+        """Payments left in ``state`` longer than it can legitimately last."""
         cutoff = _iso(_utcnow() - timedelta(seconds=older_than_seconds))
         connection = self.store._control_connection()
         try:
             rows = connection.execute(
                 "SELECT payment_id FROM icommerce_card_payments "
-                "WHERE store_id = ? AND state = 'committing' AND updated_at < ?",
-                (store_id, cutoff),
+                "WHERE store_id = ? AND state = ? AND updated_at < ?",
+                (store_id, state, cutoff),
             ).fetchall()
             return [str(row[0]) for row in rows]
+        finally:
+            connection.close()
+
+    def in_flight_for_cart(self, cart_id: str) -> str | None:
+        """The payment that has taken money against ``cart_id`` and not yet ended in an
+        order or a refund, if there is one."""
+        connection = self.store._control_connection()
+        try:
+            marks = ", ".join("?" for _ in _IN_FLIGHT)
+            row = connection.execute(
+                f"SELECT payment_id FROM icommerce_card_payments WHERE cart_id = ? "
+                f"AND state IN ({marks}) LIMIT 1",
+                (cart_id, *_IN_FLIGHT),
+            ).fetchone()
+            return None if row is None else str(row[0])
         finally:
             connection.close()
 
@@ -505,8 +553,13 @@ class CardPayments:
             lambda _: self.ledger.transition(payment_id, expected, state, **fields)
         )
 
-    async def stranded(self, store_id: str) -> list[str]:
-        return await self.store.call(lambda _: self.ledger.stranded(store_id, COMMIT_STALE_SECONDS))
+    async def stranded(self, store_id: str, state: str, older_than_seconds: int) -> list[str]:
+        return await self.store.call(
+            lambda _: self.ledger.stranded(store_id, state, older_than_seconds)
+        )
+
+    async def in_flight_for_cart(self, cart_id: str) -> str | None:
+        return await self.store.call(lambda _: self.ledger.in_flight_for_cart(cart_id))
 
     async def list_for_operator(self, store_id: str) -> list[dict[str, Any]]:
         return await self.store.call(lambda _: self.ledger.list_for_store(store_id))
@@ -544,7 +597,7 @@ class CardPayments:
                 {payment["state"]},
                 "paid_unfulfilled",
                 last_error=(
-                    f"provider reported {session.get('amount_total')} "
+                    f"{AMOUNT_MISMATCH}provider reported {session.get('amount_total')} "
                     f"{session.get('currency')}, expected {payment['amount_minor']} "
                     f"{payment['currency']}"
                 ),
@@ -566,22 +619,33 @@ class CardPayments:
         payment = await self.get(payment_id)
         if payment["store_id"] != store_id:
             raise PaymentNotFound(payment_id)
-        if payment["state"] != "paid_unfulfilled":
+        if not refund_allowed(payment):
             raise PaymentConflict(f"card payment is {payment['state']}, not awaiting a refund")
         if not payment["provider_payment_intent"]:
             raise PaymentConflict("the provider did not report a payment to refund")
-        await self.transition(payment_id, {"paid_unfulfilled"}, "refunding")
+        mismatched = amount_mismatched(payment)
+        # `last_error` is kept: it is what marks a payment as never to be ordered.
+        await self.transition(payment_id, {payment["state"]}, "refunding")
         try:
             refund_id = await self.provider.refund(
                 payment_intent=payment["provider_payment_intent"],
-                amount_minor=payment["amount_minor"],
+                # A payment for the wrong amount returns whatever it actually took.
+                amount_minor=None if mismatched else payment["amount_minor"],
                 # The same key on every attempt: a retry after a lost response cannot
                 # refund twice.
                 idempotency_key=f"refund-{payment_id}",
             )
+        except CardProviderUnreachable:
+            # Unknown whether the money went back. It stays `refunding`, which can be
+            # refunded again (same key) but never ordered.
+            raise
         except CardProviderError as error:
+            # A definite refusal: nothing was refunded.
             await self.transition(
-                payment_id, {"refunding"}, "paid_unfulfilled", last_error=f"refund: {error}"
+                payment_id,
+                {"refunding"},
+                "paid_unfulfilled",
+                last_error=(payment["last_error"] if mismatched else f"refund: {error}"),
             )
             raise
         return await self.transition(
@@ -597,7 +661,8 @@ def public_card_payment(payment: dict[str, Any], *, shopper: bool = False) -> di
         "currency": payment["currency"].upper(),
         "order_number": payment["order_number"],
         "expires_at": payment["expires_at"],
-        "refundable": payment["state"] == "paid_unfulfilled",
+        "refundable": refund_allowed(payment),
+        "retryable": retry_allowed(payment),
         "last_error": payment["last_error"],
         "updated_at": payment["updated_at"],
     }

@@ -289,15 +289,24 @@ def upgrade_control_schema(connection: sqlite3.Connection, now: str) -> None:
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'products'"
     ).fetchone():
         connection.execute("UPDATE products SET status = 'archived' WHERE status = 'paused'")
-        # Also a repair. Older versions never published anything: every product stayed a
-        # draft and was sold anyway. The engine now sells only active products, so a
-        # store with products and not one of them active predates that and is published
-        # as it stood. Once any product is active this never fires again, so a draft
-        # added later stays a draft.
+        # Also a repair, and one that must run exactly once per database. Older
+        # versions never published anything: products stayed drafts and were sold
+        # anyway, except one a merchant had reactivated, which was written `active`.
+        # The engine now sells only active products, so a store from before that is
+        # published as it stood. It is recorded so that it never runs again: a draft
+        # created afterwards is a product the merchant has not published.
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS icommerce_agent_repairs ("
+            "name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
         if not connection.execute(
-            "SELECT 1 FROM products WHERE status = 'active' LIMIT 1"
+            "SELECT 1 FROM icommerce_agent_repairs WHERE name = 'publish-legacy-drafts'"
         ).fetchone():
             connection.execute("UPDATE products SET status = 'active' WHERE status = 'draft'")
+            connection.execute(
+                "INSERT INTO icommerce_agent_repairs (name, applied_at) VALUES (?, ?)",
+                ("publish-legacy-drafts", now),
+            )
     if installed_version < 1:
         connection.execute(
             "INSERT INTO icommerce_agent_schema_migrations "

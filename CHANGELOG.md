@@ -16,7 +16,8 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 - The engine is `stateset-embedded` 1.40.0 (was 1.28.5). It sells only `active`
   products, so seeding now publishes what it creates, and a store from an older version,
-  where every product was a draft, is published as it stood the first time it is opened.
+  where products were drafts and sold anyway, is published as it stood the first time
+  it is opened (once per database).
   Reinstall dependencies after updating (`pip install -e ".[dev]"`).
 - A product's description and status are written through the engine's own
   `products.update`. Only a variant's price is still written with direct SQL.
@@ -50,6 +51,12 @@ the authoritative commit-level record; notable operator-visible changes are list
 - A card payment whose commit the host did not finish is settled when the operator
   opens the card payment queue: marked completed against the order it already has, or
   parked to retry or refund if no order was placed.
+- Card payments can no longer be left with no way out or credited to the wrong order:
+  a retry that finds the host busy stays in the operator's queue; a refund that never
+  heard back can be finished; a payment for the wrong amount can be refunded but not
+  ordered; a payment for a cart already checked out another way is parked for refund;
+  and a cart with card money against it cannot be checked out by another route.
+  Nobody is sent to pay for a product that has been taken off sale.
 - Control schema version 3 adds the card payment ledger. It is a forward-only
   migration; a v0.14.0 host refuses a database that has it.
 
