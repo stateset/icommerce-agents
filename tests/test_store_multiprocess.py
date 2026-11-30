@@ -20,7 +20,10 @@ tests it did not. Closed by hand, the same connection leaves the reader correct,
 `test_an_unpinned_reader_that_closes_its_second_connection_is_not_stale` pins that; see
 `_disk_price`. So the claim in `EngineStore`'s docstring and `docs/mapping.md` that a
 `write_sql`-shaped connection is what the pin guards against is not something this
-module demonstrates, and wants re-measuring. That leg exists because without
+module demonstrates. It was re-measured in one process on four SQLite versions on
+2026-11-30: the pin prevents the index being unlinked, and the stale read that follows
+depends on when another connection closes. See `EngineStore._pin_connection`.
+That leg exists because without
 it these tests could only confirm shipped behavior, never support the claim that the pin
 is what makes two processes safe.
 

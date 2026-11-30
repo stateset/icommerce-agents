@@ -261,6 +261,21 @@ reached disk and never reached the engine handle serving the storefront. It surv
 because this repo's own machine ships 3.50.4 and CI ships an older build, so only CI ever
 saw it, and it was read as CI flakiness twice.
 
+Re-measured on 2026-11-30 with the pin removed or weakened, the same four writes each
+followed by an engine write, and a second connection in three forms:
+
+| Python's `sqlite3` | index unlinked under the engine handle | stale read |
+|---|---|---|
+| 3.45.1, 3.46.0, 3.50.4 | no | no |
+| 3.47.1 | **yes, on every run** | **only when the second connection is dropped unclosed**; not when it is closed by hand or held open |
+
+With the `sqlite_schema` pin, no version unlinked the index or read stale. This run did
+not reproduce staleness on 3.45.1 or 3.46.0, which the table above records; the
+difference is unexplained. What it adds is the trigger: an unclosed `sqlite3.Connection`
+is closed by the garbage collector at an arbitrary moment, so whether the unlink becomes
+a stale price depends on allocation timing. The pin removes the unlink, and so the
+dependence.
+
 Two tests hold the guarantee, and they are complementary because of that table:
 `tests/test_store.py::test_a_direct_sql_write_is_visible_to_the_engine_handle` applies
 four successive direct-SQL price writes with an engine binding write between them,
