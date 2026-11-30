@@ -64,6 +64,8 @@ def build_router(ctx: HostContext) -> APIRouter:
         # payment for operator reconciliation rather than oversell.
         await ctx.require_sellable(cart_id)
         await ctx.require_stock(cart_id)
+        # Nor for a cart the card rail has already taken money against.
+        await ctx.require_no_card_payment(cart_id)
         customer = await store.call(lambda c: c.customers.get(binding.subject_id))
         shipping = request.shipping_address.model_dump(mode="json")
         try:
@@ -121,6 +123,9 @@ def build_router(ctx: HostContext) -> APIRouter:
             if current_cart_id != before["cart_id"]:
                 raise PaymentConflict("quoted cart is no longer attached to this session")
             snapshot = await _cart_payment_snapshot(session, before["cart_id"])
+            # Before the transfer settles, not after: a card payment that arrived
+            # since the quote means this cart is already paid for.
+            await ctx.require_no_card_payment(before["cart_id"])
             payment = await stablecoin_payments.verify_and_settle(
                 payment_id=payment_id,
                 session_id=session.session_id,

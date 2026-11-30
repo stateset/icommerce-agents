@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from engine_backend.cards import (
     CardConfig,
     CardProviderError,
+    CardProviderRefused,
     CheckoutSession,
     StripeCheckoutProvider,
     verify_stripe_signature,
@@ -443,7 +444,7 @@ def test_the_operator_refunds_a_parked_payment(engine_db):
 
 def test_a_refund_the_provider_refuses_leaves_the_payment_refundable(engine_db):
     client, provider, headers, payment = _paid_after_the_stock_went(engine_db)
-    provider.fail_refund = CardProviderError("charge already refunded")
+    provider.fail_refund = CardProviderRefused("card declined the refund", code="declined")
 
     refused = client.post(
         f"/merchant/card-payments/{payment['payment_id']}/refund", headers=_operator(client)
@@ -897,3 +898,112 @@ def test_a_parked_payment_does_not_show_the_operator_a_session_id(engine_db):
     listed = client.get("/merchant/card-payments", headers=_operator(client)).json()["payments"]
     row = next(p for p in listed if p["payment_id"] == payment["payment_id"])
     assert headers["X-Session-Id"] not in (row["last_error"] or "")
+
+
+# -- Found in the second review -------------------------------------------------------
+
+
+def _refund(client, payment):
+    return client.post(
+        f"/merchant/card-payments/{payment['payment_id']}/refund", headers=_operator(client)
+    )
+
+
+def _retry(client, payment):
+    return client.post(
+        f"/merchant/card-payments/{payment['payment_id']}/retry", headers=_operator(client)
+    )
+
+
+def test_once_a_refund_has_been_asked_for_the_payment_is_never_ordered(engine_db):
+    """Even a refusal: the operator decided this money goes back."""
+    from engine_backend.cards import CardProviderRefused
+
+    client, provider, headers, payment = _paid_after_the_stock_went(engine_db)
+    client.app.state.context.store.commerce.inventory.adjust(SKU, 5, "restock")
+    provider.fail_refund = CardProviderRefused("insufficient balance", code="balance_insufficient")
+    assert _refund(client, payment).status_code == 502
+    provider.fail_refund = None
+
+    assert _status(client, headers, payment["payment_id"])["state"] == "paid_unfulfilled"
+    assert _retry(client, payment).status_code == 409
+    assert _refund(client, payment).json()["state"] == "refunded"
+
+
+def test_a_provider_error_that_does_not_say_what_happened_keeps_the_refund_open(engine_db):
+    """A 5xx or a proxy's error page can follow a refund that was made."""
+    client, provider, headers, payment = _paid_after_the_stock_went(engine_db)
+    provider.fail_refund = CardProviderError("card provider returned HTTP 502 without JSON")
+
+    assert _refund(client, payment).status_code == 502
+
+    assert _status(client, headers, payment["payment_id"])["state"] == "refunding"
+    assert _retry(client, payment).status_code == 409
+
+
+def test_a_refund_the_provider_says_was_already_made_is_recorded_as_refunded(engine_db):
+    from engine_backend.cards import CardProviderRefused
+
+    client, provider, headers, payment = _paid_after_the_stock_went(engine_db)
+    provider.fail_refund = CardProviderRefused(
+        "Charge has already been refunded.", code="charge_already_refunded"
+    )
+
+    refunded = _refund(client, payment)
+
+    assert refunded.status_code == 200, refunded.text
+    assert _status(client, headers, payment["payment_id"])["state"] == "refunded"
+
+
+def test_another_rail_is_refused_before_it_takes_money_for_a_cart_with_card_money(engine_db):
+    from fastapi import HTTPException
+
+    client, _, headers, payment = _paid_after_the_stock_went(engine_db)
+    context = client.app.state.context
+    cart_id = context.storefront.session_cart_id(headers["X-Session-Id"])
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(context.require_no_card_payment(cart_id))
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail["error_code"] == "cart.payment_in_progress"
+    asyncio.run(context.require_no_card_payment(cart_id, card_payment_id=payment["payment_id"]))
+    import inspect
+
+    from host.routes import stablecoin
+
+    assert inspect.getsource(stablecoin).count("require_no_card_payment") >= 2
+
+
+def test_a_payments_own_commit_is_not_blocked_by_a_second_payment_for_the_cart(engine_db):
+    """A superseded payment page stays payable, so two can be in flight for one cart."""
+    client, provider, headers, payment = _paid_after_the_stock_went(engine_db)
+    context = client.app.state.context
+    cart_id = context.storefront.session_cart_id(headers["X-Session-Id"])
+    ledger = context.card_payments.ledger
+    row = dict(_row(client, payment["payment_id"]))
+    with sqlite3.connect(context.store.db_path) as connection:
+        other = {**row, "payment_id": "card_other", "provider_session_id": "cs_other"}
+        connection.execute(
+            f"INSERT INTO icommerce_card_payments ({', '.join(other)}) "
+            f"VALUES ({', '.join('?' for _ in other)})",
+            tuple(other.values()),
+        )
+    assert set(ledger.in_flight_for_cart(cart_id)) == {payment["payment_id"], "card_other"}
+
+    asyncio.run(context.require_no_card_payment(cart_id, card_payment_id=payment["payment_id"]))
+
+
+def test_a_draft_made_before_a_new_stores_first_restart_stays_a_draft(tmp_path):
+    from stateset_embedded import CreateProductVariantInput
+
+    path = str(tmp_path / "new.db")
+    store = EngineStore(path)
+    draft = store.commerce.products.create(
+        name="Unpublished thing",
+        description="Not announced yet.",
+        variants=[CreateProductVariantInput(sku="DRAFT-1", price=10.0, name="Default")],
+    )
+    del store
+
+    assert EngineStore(path).commerce.products.get(draft.id).status == "draft"

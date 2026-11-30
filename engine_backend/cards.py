@@ -58,6 +58,10 @@ PAID_STALE_SECONDS = 3600
 # Prefix of ``last_error`` on a payment the provider reported for a different amount or
 # currency than was asked. Such a payment can be refunded, never ordered.
 AMOUNT_MISMATCH = "amount mismatch: "
+# Prefix of ``last_error`` once a refund has been asked for and refused. The operator
+# decided this money goes back, and a refusal is not always the last word on whether
+# some of it did, so such a payment can be refunded again, never ordered.
+REFUND_REFUSED = "refund refused: "
 
 
 def amount_mismatched(payment: dict[str, Any]) -> bool:
@@ -77,7 +81,11 @@ def refund_allowed(payment: dict[str, Any]) -> bool:
 
 
 def retry_allowed(payment: dict[str, Any]) -> bool:
-    return payment["state"] == "paid_unfulfilled" and not amount_mismatched(payment)
+    return (
+        payment["state"] == "paid_unfulfilled"
+        and not amount_mismatched(payment)
+        and not str(payment.get("last_error") or "").startswith(REFUND_REFUSED)
+    )
 
 
 _IN_FLIGHT = ("paid", "committing", "paid_unfulfilled", "refunding")
@@ -90,6 +98,15 @@ class CardProviderError(RuntimeError):
 
 class CardProviderUnreachable(CardProviderError):
     """No answer from the provider, so whether it acted is unknown."""
+
+
+class CardProviderRefused(CardProviderError):
+    """The provider answered and said no: it did not do what was asked. ``code`` is
+    its machine-readable reason, when it gave one."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -228,12 +245,18 @@ class StripeCheckoutProvider:
                 f"card provider returned HTTP {response.status_code} without JSON"
             ) from error
         if response.status_code >= 400 or not isinstance(document, dict):
-            message = (
-                document.get("error", {}).get("message") if isinstance(document, dict) else None
+            problem = document.get("error") if isinstance(document, dict) else None
+            problem = problem if isinstance(problem, dict) else {}
+            message = str(
+                problem.get("message") or f"card provider returned HTTP {response.status_code}"
             )
-            raise CardProviderError(
-                str(message or f"card provider returned HTTP {response.status_code}")
-            )
+            # Only a 4xx with the provider's own error body is a definite "no". A 5xx
+            # can follow a request it carried out, and a 409 means the same request is
+            # still in progress under this idempotency key.
+            definite = 400 <= response.status_code < 500 and response.status_code != 409
+            if definite and problem:
+                raise CardProviderRefused(message, code=problem.get("code"))
+            raise CardProviderError(message)
         return document
 
     async def create_checkout(
@@ -433,18 +456,19 @@ class CardLedger:
         finally:
             connection.close()
 
-    def in_flight_for_cart(self, cart_id: str) -> str | None:
-        """The payment that has taken money against ``cart_id`` and not yet ended in an
-        order or a refund, if there is one."""
+    def in_flight_for_cart(self, cart_id: str) -> list[str]:
+        """Payments that have taken money against ``cart_id`` and not yet ended in an
+        order or a refund. Usually none or one; a superseded payment page stays
+        payable at the provider, so there can be more."""
         connection = self.store._control_connection()
         try:
             marks = ", ".join("?" for _ in _IN_FLIGHT)
-            row = connection.execute(
+            rows = connection.execute(
                 f"SELECT payment_id FROM icommerce_card_payments WHERE cart_id = ? "
-                f"AND state IN ({marks}) LIMIT 1",
+                f"AND state IN ({marks})",
                 (cart_id, *_IN_FLIGHT),
-            ).fetchone()
-            return None if row is None else str(row[0])
+            ).fetchall()
+            return [str(row[0]) for row in rows]
         finally:
             connection.close()
 
@@ -558,7 +582,7 @@ class CardPayments:
             lambda _: self.ledger.stranded(store_id, state, older_than_seconds)
         )
 
-    async def in_flight_for_cart(self, cart_id: str) -> str | None:
+    async def in_flight_for_cart(self, cart_id: str) -> list[str]:
         return await self.store.call(lambda _: self.ledger.in_flight_for_cart(cart_id))
 
     async def list_for_operator(self, store_id: str) -> list[dict[str, Any]]:
@@ -635,21 +659,33 @@ class CardPayments:
                 # refund twice.
                 idempotency_key=f"refund-{payment_id}",
             )
-        except CardProviderUnreachable:
-            # Unknown whether the money went back. It stays `refunding`, which can be
-            # refunded again (same key) but never ordered.
-            raise
-        except CardProviderError as error:
-            # A definite refusal: nothing was refunded.
+        except CardProviderRefused as error:
+            if error.code == "charge_already_refunded":
+                # An earlier attempt went through and its answer was lost.
+                return await self.transition(
+                    payment_id, {"refunding", "paid_unfulfilled"}, "refunded", last_error=None
+                )
+            # A definite refusal. Refundable again; never orderable (see REFUND_REFUSED).
             await self.transition(
                 payment_id,
                 {"refunding"},
                 "paid_unfulfilled",
-                last_error=(payment["last_error"] if mismatched else f"refund: {error}"),
+                last_error=(
+                    payment["last_error"] if mismatched else f"{REFUND_REFUSED}{error}"[:500]
+                ),
             )
             raise
+        # Any other failure -- no answer, a 5xx, an error page -- leaves it unknown
+        # whether the money went back. The payment stays `refunding`, which can be
+        # refunded again under the same key once it is stale, and can never be ordered.
         return await self.transition(
-            payment_id, {"refunding"}, "refunded", refund_id=refund_id, last_error=None
+            payment_id,
+            # Another operator's attempt may have been refused meanwhile; the money
+            # this call returned is returned either way.
+            {"refunding", "paid_unfulfilled"},
+            "refunded",
+            refund_id=refund_id,
+            last_error=None,
         )
 
 

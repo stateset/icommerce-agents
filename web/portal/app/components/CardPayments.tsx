@@ -39,10 +39,8 @@ export function CardPayments({
     setError(null);
     const result = await action(payment.payment_id);
     setWorking(null);
-    if (!result.ok) {
-      setError(result.error);
-      return;
-    }
+    if (!result.ok) setError(result.error);
+    // Reload either way: a failed refund can still have moved the payment on the host.
     await refresh();
   }
 

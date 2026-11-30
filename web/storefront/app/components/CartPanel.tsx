@@ -13,6 +13,20 @@ import { connectWallet, signStablecoinPayment } from "../../lib/stablecoin";
 import type { CartPayload, ShippingAddress } from "../../lib/types";
 
 const CARD_PENDING_KEY = "icommerce.pendingCardPayment";
+// How long a returning shopper's payment is polled before the page stops asking.
+const CARD_POLL_LIMIT = 200; // every 3s: ten minutes
+
+/** The provider's payment page must be a secure web address (plain http only for a
+ *  stand-in on this machine). The host supplies it, but the browser follows it. */
+function safeCheckoutUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+    return url.protocol === "https:" || (url.protocol === "http:" && local) ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Formats one amount the host already gave us -- a number or an exact decimal string
  * -- for display. Never sums or multiplies: every total on this panel comes from the
@@ -119,6 +133,16 @@ export function CartPanel({
     };
   }, [onPlaced, sessionId, stablecoinAvailable]);
 
+  // Coming Back to this page from the provider's can restore it exactly as it was left,
+  // "Opening secure payment..." and all, with every checkout button disabled.
+  useEffect(() => {
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) setPlacing(null);
+    };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
+
   // A shopper coming back from the card provider's page: the order is placed by the
   // provider's webhook, not by this page, so wait for the payment to say how it ended.
   useEffect(() => {
@@ -135,28 +159,55 @@ export function CartPanel({
     if (!pending.paymentId || !pending.sessionId) return;
 
     let cancelled = false;
-    async function recover() {
-      const response = await fetchCardPayment(pending.paymentId, pending.sessionId);
-      if (cancelled || !response.body) return;
-      const payment = response.body;
-      if (payment.state === "completed" && payment.order_number) {
-        window.clearInterval(timer);
+    let polls = 0;
+    // Only this effect's own marker: a newer payment may have replaced it meanwhile.
+    function forget() {
+      if (sessionStorage.getItem(CARD_PENDING_KEY) === raw) {
         sessionStorage.removeItem(CARD_PENDING_KEY);
-        setResult({ ok: true, orderNumber: payment.order_number, sealed: true, receiptId: null, card: true });
+      }
+    }
+    function finish(next: Parameters<typeof setResult>[0]) {
+      window.clearInterval(timer);
+      forget();
+      setResult(next);
+    }
+    async function recover() {
+      polls += 1;
+      const response = await fetchCardPayment(pending.paymentId, pending.sessionId);
+      if (cancelled) return;
+      if (response.status === 401 || response.status === 403 || response.status === 404) {
+        // The session that started the payment is gone, so this page can no longer
+        // ask. The payment itself is still on the store's record.
+        finish({
+          ok: false,
+          message: `We could not check payment ${pending.paymentId} from this page. If you paid, the store has it on record. Do not pay again; contact the store with that payment number.`,
+        });
+        return;
+      }
+      const payment = response.body;
+      if (!payment || typeof payment.state !== "string") {
+        if (polls >= CARD_POLL_LIMIT) window.clearInterval(timer);
+        return; // a passing failure: ask again
+      }
+      if (payment.state === "completed" && payment.order_number) {
+        finish({ ok: true, orderNumber: payment.order_number, sealed: true, receiptId: null, card: true });
         onPlaced?.();
       } else if (payment.state === "expired" || payment.state === "failed") {
-        window.clearInterval(timer);
-        sessionStorage.removeItem(CARD_PENDING_KEY);
-        setResult({ ok: false, message: "The card payment was not completed. Nothing was charged." });
+        finish({ ok: false, message: "The card payment was not completed. Nothing was charged." });
       } else if (payment.state === "paid_unfulfilled" || payment.state === "refunding") {
         setResult({
           ok: false,
           message: `Payment ${pending.paymentId} was received but the order could not be placed. The store will refund it. Do not pay again.`,
         });
       } else if (payment.state === "refunded") {
-        window.clearInterval(timer);
-        sessionStorage.removeItem(CARD_PENDING_KEY);
-        setResult({ ok: false, message: `Payment ${pending.paymentId} was refunded; no order was placed.` });
+        finish({ ok: false, message: `Payment ${pending.paymentId} was refunded; no order was placed.` });
+      } else {
+        // pending, paid or committing: nothing has been decided yet.
+        setResult({
+          ok: false,
+          message: `Waiting for the card payment to be confirmed (${pending.paymentId}). If you did not pay, nothing was charged and you can carry on.`,
+        });
+        if (polls >= CARD_POLL_LIMIT) window.clearInterval(timer);
       }
     }
     const timer = window.setInterval(() => void recover(), 3000);
@@ -172,11 +223,20 @@ export function CartPanel({
     setResult(null);
     const { status, body } = await startCardCheckout(shipping);
     if (status === 200 && body?.checkout_url && sessionId) {
+      const destination = safeCheckoutUrl(body.checkout_url);
+      if (!destination) {
+        setPlacing(null);
+        setResult({
+          ok: false,
+          message: "The payment page address was not valid, so it was not opened. Nothing was charged.",
+        });
+        return;
+      }
       sessionStorage.setItem(
         CARD_PENDING_KEY,
         JSON.stringify({ paymentId: body.payment_id, sessionId }),
       );
-      onLeave(body.checkout_url);
+      onLeave(destination);
       return;
     }
     setPlacing(null);

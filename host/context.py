@@ -165,15 +165,6 @@ class HostContext:
         out any other way, the shopper would pay twice, and the card payment would
         later be credited with an order it did not pay for.
         """
-        in_flight = await self.card_payments.in_flight_for_cart(cart_id)
-        if in_flight is not None and in_flight != card_payment_id:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "error_code": "cart.payment_in_progress",
-                    "error_message": "a card payment for this cart is still being settled",
-                },
-            )
 
         def set_address(c: Any) -> None:
             c.carts.set_shipping_address(cart_id, address)
@@ -191,6 +182,9 @@ class HostContext:
                 await self.storefront.release_cart_holds(cart_id)
                 committed = False
                 try:
+                    # Inside the guard: a card payment that becomes `paid` while this
+                    # waits for the cart is seen.
+                    await self.require_no_card_payment(cart_id, card_payment_id=card_payment_id)
                     if paid_cart_digest is not None:
                         await self.require_paid_cart(session_id, cart_id, paid_cart_digest)
                     await self.store.write(session_id, set_address)
@@ -219,6 +213,23 @@ class HostContext:
             "order_number": result.get("order_number"),
             "receipt": receipt.model_dump(mode="json"),
         }
+
+    async def require_no_card_payment(
+        self, cart_id: str, *, card_payment_id: str | None = None
+    ) -> None:
+        """409 ``cart.payment_in_progress`` when the card rail has taken money against
+        ``cart_id`` that has not yet ended in an order or a refund, unless the caller
+        is acting for one of those payments. Other rails call this before they take
+        money, and ``commit_cart`` calls it again as it commits."""
+        in_flight = await self.card_payments.in_flight_for_cart(cart_id)
+        if in_flight and card_payment_id not in in_flight:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error_code": "cart.payment_in_progress",
+                    "error_message": "a card payment for this cart is still being settled",
+                },
+            )
 
     async def require_paid_cart(self, session_id: str, cart_id: str, paid_digest: str) -> None:
         """Refuse to commit a cart that is no longer the one a payment was quoted for.

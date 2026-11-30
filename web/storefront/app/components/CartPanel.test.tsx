@@ -239,4 +239,48 @@ describe("CartPanel", () => {
     expect(await screen.findByText(/was received but the order could not be placed/)).toBeTruthy();
     expect(screen.getByText(/Do not pay again/)).toBeTruthy();
   });
+
+  it("tells a returning shopper when the payment can no longer be checked, and stops asking", async () => {
+    sessionStorage.setItem(CARD_KEY, JSON.stringify({ paymentId: "card_1", sessionId: "s-old" }));
+    api.fetchCardPayment.mockResolvedValue({ status: 401, body: { detail: "session expired" } });
+    render(
+      <CartPanel cart={cart} busy={false} stablecoinAvailable={false} cardAvailable directCheckoutAvailable={false} sessionId="s-new" />,
+    );
+
+    expect(await screen.findByText(/could not check payment card_1/)).toBeTruthy();
+    expect(screen.getByText(/Do not pay again/)).toBeTruthy();
+    expect(sessionStorage.getItem(CARD_KEY)).toBeNull();
+  });
+
+  it("says it is waiting while a returning shopper's payment is not yet confirmed", async () => {
+    sessionStorage.setItem(CARD_KEY, JSON.stringify({ paymentId: "card_1", sessionId: "s-old" }));
+    api.fetchCardPayment.mockResolvedValue({
+      status: 200,
+      body: { payment_id: "card_1", state: "paid", order_number: null },
+    });
+    render(
+      <CartPanel cart={cart} busy={false} stablecoinAvailable={false} cardAvailable directCheckoutAvailable={false} sessionId="s-new" />,
+    );
+
+    expect(await screen.findByText(/Waiting for the card payment to be confirmed/)).toBeTruthy();
+    expect(sessionStorage.getItem(CARD_KEY)).not.toBeNull();
+  });
+
+  it("does not follow a payment page address that is not a secure web address", async () => {
+    api.startCardCheckout.mockResolvedValue({
+      status: 200,
+      body: { payment_id: "card_1", state: "pending", checkout_url: "javascript:alert(1)" },
+    });
+    const leave = vi.fn();
+    render(
+      <CartPanel cart={cart} busy={false} stablecoinAvailable={false} cardAvailable directCheckoutAvailable={false} sessionId="s-1" onLeave={leave} />,
+    );
+    fireEvent.click(screen.getByText("Pay by card"));
+    fillShipping();
+    fireEvent.click(screen.getByText("Continue to secure card payment"));
+
+    expect(await screen.findByText(/payment page address was not valid/)).toBeTruthy();
+    expect(leave).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(CARD_KEY)).toBeNull();
+  });
 });

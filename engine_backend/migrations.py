@@ -285,28 +285,31 @@ def upgrade_control_schema(connection: sqlite3.Connection, now: str) -> None:
     # A merchant's "pause" used to write the status `paused`, which the engine cannot
     # read back: one such row makes every product read fail. `archived` is the engine's
     # own off-sale status and what a pause writes now.
-    if connection.execute(
+    has_products = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'products'"
-    ).fetchone():
+    ).fetchone()
+    if has_products:
         connection.execute("UPDATE products SET status = 'archived' WHERE status = 'paused'")
-        # Also a repair, and one that must run exactly once per database. Older
-        # versions never published anything: products stayed drafts and were sold
-        # anyway, except one a merchant had reactivated, which was written `active`.
-        # The engine now sells only active products, so a store from before that is
-        # published as it stood. It is recorded so that it never runs again: a draft
-        # created afterwards is a product the merchant has not published.
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS icommerce_agent_repairs ("
-            "name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
-        )
-        if not connection.execute(
-            "SELECT 1 FROM icommerce_agent_repairs WHERE name = 'publish-legacy-drafts'"
-        ).fetchone():
+    # Also a repair, and one that must run exactly once per database. Older versions
+    # never published anything: products stayed drafts and were sold anyway, except one
+    # a merchant had reactivated, which was written `active`. The engine now sells only
+    # active products, so a store from before that is published as it stood. It is
+    # recorded so that it never runs again -- including on a database so new that the
+    # engine has not created its tables yet, which has nothing to publish: a draft
+    # created afterwards is a product the merchant has not published.
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS icommerce_agent_repairs ("
+        "name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    if not connection.execute(
+        "SELECT 1 FROM icommerce_agent_repairs WHERE name = 'publish-legacy-drafts'"
+    ).fetchone():
+        if has_products:
             connection.execute("UPDATE products SET status = 'active' WHERE status = 'draft'")
-            connection.execute(
-                "INSERT INTO icommerce_agent_repairs (name, applied_at) VALUES (?, ?)",
-                ("publish-legacy-drafts", now),
-            )
+        connection.execute(
+            "INSERT INTO icommerce_agent_repairs (name, applied_at) VALUES (?, ?)",
+            ("publish-legacy-drafts", now),
+        )
     if installed_version < 1:
         connection.execute(
             "INSERT INTO icommerce_agent_schema_migrations "

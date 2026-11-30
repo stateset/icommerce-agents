@@ -96,7 +96,7 @@ payment stays `paid`, so Stripe delivers the event again.
 | `committing` | The order is being placed |
 | `completed` | Order placed; `order_number` is set |
 | `paid_unfulfilled` | Money received, no order; refund or retry. A payment for the wrong amount or currency can only be refunded, and the refund returns whatever was actually taken |
-| `refunding` / `refunded` | Refund in progress / returned in full. A refund that never heard back from Stripe stays `refunding`; after two minutes it can be asked for again (same idempotency key), and it can never be ordered |
+| `refunding` / `refunded` | Refund in progress / returned in full. A refund whose outcome is unknown (no answer, a 5xx, an error page) stays `refunding`; after two minutes it can be asked for again (same idempotency key). Once a refund has been asked for, the payment can never be ordered, even if Stripe refused it |
 | `expired` | The page expired, or the cart changed and a new payment replaced it |
 | `failed` | Stripe refused to create the payment page |
 

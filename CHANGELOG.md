@@ -56,7 +56,13 @@ the authoritative commit-level record; notable operator-visible changes are list
   heard back can be finished; a payment for the wrong amount can be refunded but not
   ordered; a payment for a cart already checked out another way is parked for refund;
   and a cart with card money against it cannot be checked out by another route.
-  Nobody is sent to pay for a product that has been taken off sale.
+  Nobody is sent to pay for a product that has been taken off sale. Once a refund has
+  been asked for, the payment can never be turned into an order, and stablecoin checkout
+  refuses such a cart before any transfer settles.
+- A shopper returning from the card payment page is told what is happening: that the
+  payment is still being confirmed, or that this page can no longer check it and not to
+  pay again. The page stops asking after ten minutes, and it does not open a payment
+  page address that is not a secure web address.
 - Control schema version 3 adds the card payment ledger. It is a forward-only
   migration; a v0.14.0 host refuses a database that has it.
 
