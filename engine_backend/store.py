@@ -282,6 +282,20 @@ class EngineStore:
         one, so the bug shipped and only CI ever saw it. With the ``sqlite_schema`` read
         below, all four versions track every write.
 
+        Re-measured on 2026-11-30, which narrowed what triggers it. Same engine build,
+        one process, four ``write_sql`` price writes each followed by an engine write,
+        Python's SQLite at 3.45.1, 3.46.0, 3.47.1 and 3.50.4. With this pin: correct
+        and no unlink, on every version and with every kind of second connection. With
+        no pin or a ``SELECT 1`` pin, on 3.47.1: ``-wal`` and ``-shm`` are unlinked and
+        replaced under the live handle on every run, and the engine handle goes stale
+        from the second write when a second connection is *dropped without being
+        closed* -- it is closed later by the garbage collector, at a moment nobody
+        chose. A second connection closed by hand, or held open, did not produce a
+        stale read in that run, and 3.45.1, 3.46.0 and 3.50.4 showed neither symptom.
+        So the unlink is what the pin prevents, and whether it turns into a stale price
+        depends on when some other connection happens to close. That timing dependence
+        is why ``tests/test_store_multiprocess.py`` holds its connections explicitly.
+
         The connection is never read from again: its only job is to hold that share.
         """
         connection = sqlite3.connect(
