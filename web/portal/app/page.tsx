@@ -36,7 +36,10 @@ export default function PortalPage() {
         if (!cancelled) {
           setAssistant(caps?.assistant ?? "unconfigured");
           setStablecoinAvailable(caps?.stablecoin_checkout === "available");
-          if (caps?.brand_name) setBrand(caps.brand_name);
+          if (caps?.brand_name) {
+            setBrand(caps.brand_name);
+            document.title = `${caps.brand_name} Merchant Portal`;
+          }
           setStablecoinRefundsAvailable(
             caps?.stablecoin_refunds === "available",
           );
