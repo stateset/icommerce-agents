@@ -81,6 +81,18 @@ _POLICIES: list[_PolicyRecord] = [
             "deleted on request."
         ),
     ),
+    _PolicyRecord(
+        policy_id="pol-safety",
+        title="Health, allergy, and safety guidance",
+        category="safety",
+        body=(
+            "ACME Supply provides product materials and specifications for informational "
+            "purposes only and cannot provide medical advice, allergy clearance, or burn "
+            "and injury treatment recommendations. For questions about allergies, skin "
+            "burns, or medical safety, always consult a doctor, allergist, or pharmacist "
+            "before using a product."
+        ),
+    ),
 ]
 
 _VIETNAM = "Assembled in Vietnam"

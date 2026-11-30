@@ -134,6 +134,7 @@ class EngineStorefront(StorefrontBackend):
         self.store = store
         self.checkout_base_url = checkout_base_url
         self._cart_ids: dict[str, str] = {}
+        store.on_unbind(self.clear_session_cart)
 
     # -- Catalog ------------------------------------------------------------------
 
@@ -265,6 +266,27 @@ class EngineStorefront(StorefrontBackend):
         argument."""
         return self._cart_ids.get(session_id)
 
+    async def stock_shortfalls(self, cart_id: str) -> list[tuple[str, int, int]]:
+        """Host-only: ``(sku, quantity in the cart, quantity available)`` for every cart
+        line asking for more than the stock ledger holds. A SKU with no inventory item
+        at all is not tracked by the engine and is left alone -- there is no figure to
+        compare against."""
+
+        def body(c: Commerce) -> list[tuple[str, int, int]]:
+            short = []
+            for item in c.carts.get_items(cart_id):
+                stock = c.inventory.get_stock(item.sku)
+                if stock is not None and item.quantity > stock.total_available:
+                    short.append((item.sku, int(item.quantity), int(stock.total_available)))
+            return short
+
+        return await self.store.call(body)
+
+    def clear_session_cart(self, session_id: str) -> None:
+        """Host-only: detach the completed cart after ``checkout.commit`` succeeds so
+        the session's bag reads empty and the next add starts a fresh cart."""
+        self._cart_ids.pop(session_id, None)
+
     async def cart_exact_totals(self, session: ShoppingSessionContext) -> dict[str, Any]:
         """Host-only, not part of :class:`StorefrontBackend`: the engine's own exact
         decimal totals for this cart, so a host route can hand the browser a figure the
@@ -350,11 +372,22 @@ class EngineStorefront(StorefrontBackend):
     # -- Orders and policies --------------------------------------------------------
 
     async def get_orders(self, session: ShoppingSessionContext, limit: int = 5) -> list[Order]:
+        return [order for order, _engine_order in await self.orders_with_source(session, limit)]
+
+    async def orders_with_source(
+        self, session: ShoppingSessionContext, limit: int = 5
+    ) -> list[tuple[Order, EngineOrder]]:
+        """Host-only, not part of :class:`StorefrontBackend`: each of this customer's
+        most recent orders beside the engine record it was built from, so a host route
+        can add the fields ``shopping_agent.types.Order`` has no room for (the exact
+        total, the order number) without scanning the order table a second time. The
+        engine's binding has no per-customer order query, so this is one full
+        ``orders.list()``, filtered here."""
         binding = self.store.binding(session.session_id)
         orders = await self.store.call(lambda c: c.orders.list())
         mine = [o for o in orders if o.customer_id == binding.subject_id]
         mine.sort(key=lambda o: o.created_at, reverse=True)
-        return [_to_order(o) for o in mine[:limit]]
+        return [(_to_order(o), o) for o in mine[:limit]]
 
     async def get_order(self, session: ShoppingSessionContext, order_id: str) -> Order | None:
         binding = self.store.binding(session.session_id)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -39,6 +40,10 @@ class ApplyContext:
     store: EngineStore
     kernel: KernelClient
     operator: str
+    live_writes: int = 0
+    """How many writes to live state this apply has completed. Counted after each one
+    succeeds, so ``0`` after a failure means nothing was written and the change is safe
+    to apply again; anything else means it is not (``EngineMerchant.apply_change``)."""
 
 
 async def apply_change(
@@ -56,7 +61,7 @@ async def apply_change(
     updated = change.model_copy(
         update={
             "status": ChangeStatus.APPLIED,
-            "applied_at": staging.datetime.now(staging.UTC),
+            "applied_at": datetime.now(UTC),
             "applied_by": ctx.operator,
             "guardrail_notes": [*change.guardrail_notes, *notes],
         }
@@ -71,7 +76,8 @@ async def _apply_write(
     note (still appended to ``guardrail_notes``, for a person reading the change
     history) with the structured evidence it is evidence of: an activity-log id for an
     ungoverned direct binding write, or a sealed kernel receipt id for a governed
-    command. Raises, and leaves the change staged, on a failed write."""
+    command. Raises on a failed write; whether the change may then be applied again is
+    the caller's call, from ``ctx.live_writes``."""
     if change.kind is ChangeKind.PRICE_UPDATE:
         return await _apply_price_update(ctx, change)
     if change.kind is ChangeKind.INVENTORY_ACTION:
@@ -132,22 +138,32 @@ async def _record_custom_object(
         lock_key=f"staged_change:{change.change_id}",
         object_handle=handle,
     )
+    ctx.live_writes += 1
 
 
 async def _apply_price_update(
     ctx: ApplyContext, change: StagedChange
 ) -> list[tuple[str, staging.Evidence]]:
-    results: list[tuple[str, staging.Evidence]] = []
+    updates: list[tuple[str, str]] = []
     for item in change.items:
         if item.field != "price":
             continue
-        price = money.exact(item.after)
-        await ctx.store.write_sql(
+        updates.append((item.target, money.exact(item.after)))
+
+    statements = [
+        (
             "UPDATE product_variants SET price = ?, "
             "updated_at = datetime('now'), version = version + 1 WHERE sku = ?",
-            (price, item.target),
+            (price, sku),
         )
-        results.append(await _log_apply(ctx, change, f"set price of {item.target} to {price}"))
+        for sku, price in updates
+    ]
+    await ctx.store.write_sql_many(statements)
+    ctx.live_writes += len(statements)
+
+    results: list[tuple[str, staging.Evidence]] = []
+    for sku, price in updates:
+        results.append(await _log_apply(ctx, change, f"set price of {sku} to {price}"))
     return results
 
 
@@ -194,6 +210,7 @@ async def _apply_restock(
                 f"inventory.item.create for {sku!r} failed: "
                 f"{receipt.error_code} {receipt.error_message}"
             )
+        ctx.live_writes += 1
         await _log_apply(ctx, change, f"created inventory item {sku} via kernel command")
         note = (
             "governed via kernel command inventory.item.create; "
@@ -201,11 +218,13 @@ async def _apply_restock(
         )
         return note, staging.Evidence(kind="kernel_receipt", id=receipt.receipt_id, note=note)
 
-    def body(c: Commerce) -> None:
-        c.inventory.adjust(sku, added, reason="restock")
-
-    await ctx.store.write(f"stock:{sku}", body)
+    await ctx.store.write(f"stock:{sku}", lambda c: _adjust_stock(c, sku, added))
+    ctx.live_writes += 1
     return await _log_apply(ctx, change, f"restocked {sku} by {added}")
+
+
+def _adjust_stock(commerce: Commerce, sku: str, added: float) -> None:
+    commerce.inventory.adjust(sku, added, reason="restock")
 
 
 async def _apply_status_change(
@@ -220,6 +239,7 @@ async def _apply_status_change(
         "updated_at = datetime('now'), version = version + 1 WHERE id = ?",
         (str(item.after), product.id),
     )
+    ctx.live_writes += 1
     return await _log_apply(ctx, change, f"set status of {item.target} to {item.after}")
 
 
@@ -241,6 +261,7 @@ async def _apply_listing_update(
                 "updated_at = datetime('now'), version = version + 1 WHERE id = ?",
                 (str(item.after), product.id),
             )
+            ctx.live_writes += 1
         elif item.field in merch_field_names:
             updates[item.field] = item.after
         elif item.field == "attributes" and isinstance(item.after, dict):
@@ -255,20 +276,24 @@ async def _apply_listing_update(
 
     updated_merch = merch.model_copy(update=updates)
     await write_merchandising(ctx.store, product.id, updated_merch)
+    ctx.live_writes += 1
     return [await _log_apply(ctx, change, f"updated listing content for {change.items[0].target}")]
 
 
 async def _apply_promotion(
     ctx: ApplyContext, change: StagedChange, payload: Any
 ) -> list[tuple[str, staging.Evidence]]:
-    for item in change.items:
-        if item.field != "price":
-            continue
-        await ctx.store.write_sql(
+    statements = [
+        (
             "UPDATE product_variants SET price = ?, "
             "updated_at = datetime('now'), version = version + 1 WHERE sku = ?",
             (money.exact(item.after), item.target),
         )
+        for item in change.items
+        if item.field == "price"
+    ]
+    await ctx.store.write_sql_many(statements)
+    ctx.live_writes += len(statements)
     await _record_custom_object(ctx, change, PROMOTION_TYPE, change.change_id, payload)
     return [await _log_apply(ctx, change, f"applied promotion {change.change_id}")]
 

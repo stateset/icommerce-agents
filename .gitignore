@@ -12,3 +12,4 @@ node_modules/
 # content is upstream Next's, not this repo's.
 web/*/AGENTS.md
 web/*/CLAUDE.md
+*.db.lock

@@ -13,6 +13,7 @@ campaign spend/revenue with no campaign) is ``None`` with a ``note``, never a ze
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from merchant_agent.backend import MerchantBackend
@@ -46,7 +47,12 @@ from stateset_embedded import Commerce
 from engine_backend import analysis, custom_objects, money, staging
 from engine_backend.apply import CAMPAIGN_TYPE, ApplyContext
 from engine_backend.apply import apply_change as _apply_change
-from engine_backend.catalog import CatalogRow, catalog_rows, list_variants
+from engine_backend.catalog import (
+    CatalogRow,
+    catalog_rows,
+    list_variants,
+    resolve_product_and_merch,
+)
 from engine_backend.kernel import KernelClient
 from engine_backend.listings import (
     FamilyResolution,
@@ -64,19 +70,37 @@ class EngineMerchant(MerchantBackend):
         self.store = store
         self.kernel = kernel
         self.config = MerchantAgentConfig()
-        self._approved: set[str] = set()
 
     # -- Host approval surface ---------------------------------------------------
 
-    def approve(self, change_id: str, approved_by: str) -> None:
+    def approve(self, change_id: str, approved_by: str) -> staging.ApprovalRecord:
         """Record that ``approved_by`` (the host's operator, never a tool argument) has
         approved ``change_id``. A preview card and a chat approval approve nothing —
-        only this method, called from the host's own approval surface, does."""
-        self._approved.add(change_id)
+        only this method (or :meth:`approve_async`), called from an out-of-band host
+        approval surface, does.
+
+        Persisted in SQLite as a ``change_approval`` custom object (operator,
+        timestamp, and a SHA-256 digest of what the apply will write) so approvals
+        survive restarts and are shared across processes. Raises
+        ``ChangeNotApplicable`` for a change id that does not exist."""
+        return staging.build_approval_sync(self.store.commerce, change_id, approved_by)
+
+    async def approve_async(self, change_id: str, approved_by: str) -> staging.ApprovalRecord:
+        """:meth:`approve`, off the event loop and under the store's write lock."""
+        return await self.store.write(
+            f"change_approval:{change_id}",
+            lambda c: staging.build_approval_sync(c, change_id, approved_by),
+        )
 
     @property
     def approved_ids(self) -> set[str]:
-        return set(self._approved)
+        """Every change id with a persisted approval. Read from the store each time:
+        there is no in-memory copy to drift from what another process approved."""
+        commerce = self.store.commerce
+        if commerce.custom_objects.get_type_by_handle(staging.APPROVAL_TYPE) is None:
+            return set()
+        payloads = custom_objects.list_payloads(commerce, staging.APPROVAL_TYPE)
+        return {p["change_id"] for p in payloads if p.get("change_id")}
 
     # -- Performance -------------------------------------------------------------
 
@@ -280,8 +304,6 @@ class EngineMerchant(MerchantBackend):
         return alerts
 
     async def get_order_issues(self, session: MerchantSessionContext) -> list[OrderIssue]:
-        from datetime import UTC, datetime
-
         reference = session.now or datetime.now(UTC)
         orders = await self.store.call(lambda c: c.orders.list())
 
@@ -419,28 +441,87 @@ class EngineMerchant(MerchantBackend):
     # -- Apply dispatch (the one place that mutates) ------------------------------
 
     async def apply_change(self, session: MerchantSessionContext, change_id: str) -> StagedChange:
-        change = await staging.load(self.store, change_id)
-        if change is None:
-            raise ChangeNotApplicable(f"no change with id {change_id!r} to apply")
-        if change.status is not ChangeStatus.STAGED:
-            raise ChangeNotApplicable(
-                f"change {change_id} is {change.status.value}, not staged — nothing to apply"
-            )
-        if change_id not in self._approved:
-            raise ChangeNotApplicable(f"change {change_id} has not been approved")
+        # One apply (or discard) of a change at a time, across every handle on the store
+        # file: the whole load -> verify -> mutate -> save window runs under
+        # `store.exclusive`, which other processes honour too. A separate key from
+        # `staged_change:{change_id}`, so `_log_apply` and `staging.save` never re-enter it.
+        async with self.store.exclusive(f"apply:{change_id}"):
+            change = await staging.load(self.store, change_id)
+            if change is None:
+                raise ChangeNotApplicable(f"no change with id {change_id!r} to apply")
+            if change.status is not ChangeStatus.STAGED:
+                raise ChangeNotApplicable(
+                    f"change {change_id} is {change.status.value}, not staged — nothing to apply"
+                )
+            if await staging.apply_started(self.store, change_id) is not None:
+                raise ChangeNotApplicable(
+                    f"an earlier apply of change {change_id} did not complete and may already "
+                    "have written live state, so it will not be applied again — check the "
+                    "live values, discard this change, and stage a new one for what is left"
+                )
+            payload = await staging.load_change_payload(self.store, change_id)
+            approval = await staging.load_approval(self.store, change_id)
+            if approval is None:
+                raise ChangeNotApplicable(f"change {change_id} has not been approved")
+            if approval.items_sha256 is None:
+                raise ChangeNotApplicable(
+                    f"the approval on change {change_id} is not bound to its contents — "
+                    "re-approval required"
+                )
+            if approval.items_sha256 != staging.items_digest(change, payload):
+                raise ChangeNotApplicable(
+                    f"change {change_id} was modified after approval — re-approval required"
+                )
 
-        # Guardrails run again against the config now in force, not the one at stage time.
-        violations = check_guardrails(change.kind, change.items, self.config)
-        if violations:
-            raise GuardrailViolation(violations)
+            # Guardrails run again against the config now in force, not the one at stage
+            # time -- and against the live figures, not the ones recorded at stage time.
+            violations = check_guardrails(change.kind, change.items, self.config)
+            if violations:
+                raise GuardrailViolation(violations)
+            await self._refuse_if_stale(change)
 
-        # The five-kind write dispatch lives in engine_backend/apply.py; see its module
-        # docstring and docs/enforcement.md for the governed/ungoverned finding.
-        payload = await staging.load_change_payload(self.store, change_id)
-        ctx = ApplyContext(store=self.store, kernel=self.kernel, operator=session.operator)
-        applied, evidence = await _apply_change(ctx, change, payload)
-        await staging.save(self.store, applied, evidence=evidence)
-        return applied
+            # The five-kind write dispatch lives in engine_backend/apply.py; see its module
+            # docstring and docs/enforcement.md for the governed/ungoverned finding.
+            ctx = ApplyContext(store=self.store, kernel=self.kernel, operator=session.operator)
+            await staging.mark_apply_started(self.store, change_id)
+            try:
+                applied, evidence = await _apply_change(ctx, change, payload)
+            except BaseException:
+                if ctx.live_writes == 0:
+                    # Nothing reached live state: the change is exactly as it was.
+                    await staging.clear_apply_started(self.store, change_id)
+                raise
+            await staging.save(self.store, applied, evidence=evidence)
+            return applied
+
+    async def _refuse_if_stale(self, change: StagedChange) -> None:
+        """A staged price or status change records the value it expected to replace.
+        The guardrails measure a price move from that recorded value, so if the live one
+        has moved since, both the preview the operator approved and the cap it passed
+        describe a change that is no longer the one being made."""
+        rows: dict[str, CatalogRow] | None = None
+        for item in change.items:
+            if item.field == "price":
+                if rows is None:
+                    rows = {r.variant.sku: r for r in await catalog_rows(self.store)}
+                row = rows.get(item.target)
+                if row is None:
+                    raise ChangeNotApplicable(f"no listing or variant with id {item.target!r}")
+                live = money.exact(row.variant.price_exact)
+                staged = money.exact(item.before)
+            elif item.field == "status":
+                resolved = await resolve_product_and_merch(self.store, item.target)
+                if resolved is None:
+                    raise ChangeNotApplicable(f"no listing with id {item.target!r}")
+                live, staged = resolved[0].status, item.before
+            else:
+                continue
+            if live != staged:
+                raise ChangeNotApplicable(
+                    f"the {item.field} of {item.target} is now {live}, not the {staged} it "
+                    f"was when change {change.change_id} was staged — it has changed since "
+                    "it was staged, so discard this change and stage it again"
+                )
 
     async def discard_change(
         self,
@@ -448,4 +529,7 @@ class EngineMerchant(MerchantBackend):
         change_id: str,
         actor_kind: ActorKind = ActorKind.OPERATOR,
     ) -> StagedChange:
-        return await staging.discard(self.store, change_id, session.operator, actor_kind)
+        # Under the same lock as `apply_change`: a discard that reads `STAGED` while an
+        # apply is mid-write would otherwise report success for a change that went live.
+        async with self.store.exclusive(f"apply:{change_id}"):
+            return await staging.discard(self.store, change_id, session.operator, actor_kind)

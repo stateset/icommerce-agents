@@ -5,11 +5,19 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
-from collections.abc import Callable
+import time
+import weakref
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel
 from stateset_embedded import Commerce
+
+try:  # POSIX only; without it `exclusive` degrades to its in-process lock.
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 T = TypeVar("T")
 
@@ -60,69 +68,137 @@ class EngineStore:
     symptom depends on the SQLite version behind Python's ``sqlite3`` (see
     :meth:`_pin_connection`), so a green run proves nothing about another host.
 
-    Three things about a second process are true and are *not* guarantees this class
+    Two things about a second process are true and are *not* guarantees this class
     makes:
 
     - Direct-SQL writes are serialized against each other by an ``asyncio`` lock, which
       reaches only as far as one process. Two processes writing at once are ordered by
-      SQLite's own file lock and wait on the ``busy_timeout`` :meth:`write_sql` sets, not
-      by that lock.
-    - ``EngineMerchant._approved`` is an in-memory set and the gate ``apply_change``
-      checks. Staged changes are persisted in ``custom_objects`` and so are shared, but
-      the host approval that authorises applying one is not: an approval granted in one
-      process does not authorise an apply in another, and does not survive a restart.
-      This is the per-process item with the most riding on it, and the one most likely to
-      be assumed shared.
-    - The rest of the in-memory state beside the store is per process by construction:
+      SQLite's own file lock and wait on the ``busy_timeout`` :meth:`write_sql_many` sets,
+      not by that lock. (:meth:`exclusive` is the one lock here that does reach a second
+      process; applying and discarding a staged change run under it.)
+    - In-memory session state beside the store is per process by construction:
       ``self._bindings`` here and ``EngineStorefront._cart_ids``, so a session belongs to
-      the process that opened it.
+      the process that opened it. (Merchant change approvals are persisted in SQLite as
+      ``change_approval`` custom objects by ``engine_backend.staging``, so approvals
+      survive restarts and are shared across processes.)
     """
 
-    def __init__(self, db_path: str, store_id: str = "store:acme") -> None:
+    def __init__(
+        self,
+        db_path: str,
+        store_id: str = "store:acme",
+        *,
+        session_ttl_seconds: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """``session_ttl_seconds`` is how long a bound session may sit idle before it is
+        dropped; ``None`` (the default) never drops one, which is what a process that
+        binds a single session for its whole life -- an MCP server -- needs. The HTTP
+        host, which mints a session per browser tab, passes a real figure."""
         self.db_path = db_path
         self.store_id = store_id
         self.commerce = Commerce(db_path)
-        self._locks: dict[str, asyncio.Lock] = {}
+        # Weak values: a lock exists for as long as someone holds or awaits it, and no
+        # longer. Keys are per session and per change id, so a plain dict would keep one
+        # entry for every session and change the process ever saw.
+        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
         self._bindings: dict[str, PrincipalBinding] = {}
+        self._last_seen: dict[str, float] = {}
+        self._session_ttl = session_ttl_seconds
+        self._clock = clock
+        self._unbind_listeners: list[Callable[[str], None]] = []
         self._sql = threading.local()
         self._pin = self._pin_connection()
+
+    def lock(self, key: str) -> asyncio.Lock:
+        """Return the per-process ``asyncio.Lock`` for ``key``: the same object for
+        every caller while any of them still holds a reference to it."""
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        return lock
+
+    @asynccontextmanager
+    async def exclusive(self, key: str) -> AsyncIterator[None]:
+        """Hold ``key`` against every handle on this store file, not just this one.
+
+        :meth:`lock` stops at one ``EngineStore``. The host, an MCP server and
+        ``scripts/approve.py`` each open the same file on their own, so a section that
+        must run once per store -- reading a staged change, deciding it may be applied,
+        writing live state, recording that it was -- also takes an advisory ``flock`` on
+        ``<db_path>.lock``. That file is one lock for the whole store, so sections under
+        different keys in different processes queue behind each other; they are short
+        and rare (one per apply or discard), and one file cannot be left half-cleaned
+        the way a lock file per key could. The in-process lock is taken first, so tasks
+        on one handle queue on the event loop rather than each parking a worker thread
+        in ``flock``. An in-memory store has no file and no second process to exclude.
+        """
+        async with self.lock(key):
+            handle = await asyncio.to_thread(self._flock)
+            try:
+                yield
+            finally:
+                if handle is not None:
+                    handle.close()  # closing the descriptor releases the lock
+
+    def _flock(self) -> Any:
+        if self.db_path == ":memory:" or fcntl is None:
+            return None
+        handle = open(f"{self.db_path}.lock", "a")  # noqa: SIM115 - held past this call
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except BaseException:
+            handle.close()
+            raise
+        return handle
 
     async def call(self, fn: Callable[[Commerce], T]) -> T:
         return await asyncio.to_thread(fn, self.commerce)
 
     async def write(self, session_key: str, fn: Callable[[Commerce], T]) -> T:
-        lock = self._locks.setdefault(session_key, asyncio.Lock())
+        lock = self.lock(session_key)
         async with lock:
             return await asyncio.to_thread(fn, self.commerce)
 
-    async def write_sql(self, sql: str, params: tuple[Any, ...]) -> None:
-        """The only direct-SQL write path in this repo, and the only safe one.
+    async def write_sql_many(self, statements: list[tuple[str, tuple[Any, ...]]]) -> None:
+        """Execute one or more parameterized direct-SQL writes atomically in a single
+        SQLite transaction.
 
         Three fields have no mutator in the engine's Python binding at all
         (``product_variants.price``, ``products.status``, ``products.description`` -- no
-        ``products.update``, no variant-price setter), so they are written with a single
-        parameterized ``UPDATE`` on a connection this method opens itself. Direct-SQL
-        writes are serialized against each other under one lock key; ``busy_timeout``
-        makes contention with a concurrent binding write wait rather than raise.
+        ``products.update``, no variant-price setter), so they are written with
+        parameterized ``UPDATE`` statements on a connection this method opens itself.
+        Direct-SQL writes are serialized against each other under one lock key;
+        ``busy_timeout`` makes contention with a concurrent binding write wait rather
+        than raise. If any statement in the batch fails, the entire transaction rolls
+        back so multi-item applies cannot leave live state partially mutated.
 
         This lives on the store rather than in ``merchant.py`` because a direct-SQL write
         is only sound in combination with the connection pinned in :meth:`_pin_connection`
         -- see that method for what goes wrong without it -- and putting the two in one
         class is what makes it impossible to add a direct-SQL write that forgets.
         """
+        if not statements:
+            return
 
         def body() -> None:
             connection = sqlite3.connect(self.db_path, timeout=30)
             try:
                 connection.execute("PRAGMA busy_timeout = 30000")
-                connection.execute(sql, params)
-                connection.commit()
+                with connection:
+                    for sql, params in statements:
+                        connection.execute(sql, params)
             finally:
                 connection.close()
 
-        lock = self._locks.setdefault("direct_sql", asyncio.Lock())
+        lock = self.lock("direct_sql")
         async with lock:
             await asyncio.to_thread(body)
+
+    async def write_sql(self, sql: str, params: tuple[Any, ...]) -> None:
+        """Single-statement convenience wrapper around :meth:`write_sql_many`."""
+        await self.write_sql_many([(sql, params)])
 
     def _pin_connection(self) -> sqlite3.Connection | None:
         """One read-only connection that joins the WAL index and then holds a share of it.
@@ -219,8 +295,40 @@ class EngineStore:
         binding = PrincipalBinding(
             session_id=session_id, subject_id=subject_id, kind=kind, store_id=self.store_id
         )
+        self._sweep_expired()
         self._bindings[session_id] = binding
+        self._last_seen[session_id] = self._clock()
         return binding
 
     def binding(self, session_id: str) -> PrincipalBinding:
-        return self._bindings[session_id]
+        """The principal ``session_id`` is bound to; ``KeyError`` for one that was never
+        bound or has sat idle past the TTL. A successful lookup counts as use."""
+        binding = self._bindings[session_id]
+        if self._expired(session_id):
+            self._unbind(session_id)
+            raise KeyError(session_id)
+        self._last_seen[session_id] = self._clock()
+        return binding
+
+    def on_unbind(self, listener: Callable[[str], None]) -> None:
+        """Call ``listener(session_id)`` whenever a session is dropped, so state held
+        beside the store under the same id (a cart mapping, a chat transcript) goes
+        with it."""
+        self._unbind_listeners.append(listener)
+
+    def _expired(self, session_id: str) -> bool:
+        if self._session_ttl is None:
+            return False
+        return self._clock() - self._last_seen[session_id] > self._session_ttl
+
+    def _unbind(self, session_id: str) -> None:
+        self._bindings.pop(session_id, None)
+        self._last_seen.pop(session_id, None)
+        for listener in self._unbind_listeners:
+            listener(session_id)
+
+    def _sweep_expired(self) -> None:
+        """Dropped on the way in rather than by a timer: the table can only grow when a
+        session is bound, so that is the moment to shrink it."""
+        for session_id in [s for s in self._bindings if self._expired(s)]:
+            self._unbind(session_id)

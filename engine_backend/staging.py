@@ -9,6 +9,8 @@ staged change is approved -- so every function here ends at ``save``, not at a m
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
@@ -35,7 +37,10 @@ from engine_backend import money
 from engine_backend.catalog import catalog_rows, resolve_product_and_merch
 from engine_backend.custom_objects import (
     ensure_payload_type,
+    find_object,
     list_payloads,
+    payload_of,
+    put_payload,
     read_payload,
     write_payload,
 )
@@ -43,6 +48,13 @@ from engine_backend.store import EngineStore
 
 STAGED_TYPE = "staged_change"
 STAGED_DISPLAY = "Staged change"
+APPROVAL_TYPE = "change_approval"
+APPROVAL_DISPLAY = "Change approval"
+APPLY_STARTED_KEY = "apply_started_at"
+
+_STAGED_ONLY_NOTE = (
+    "Staged only (not yet applied): awaiting operator approval before apply_change can run."
+)
 
 # A private sentinel, not ``None``: ``save`` must tell "the caller left this alone" (keep
 # whatever is already stored) apart from "the caller explicitly wants this cleared", and
@@ -64,9 +76,109 @@ class Evidence(BaseModel):
     note: str
 
 
+class ApprovalRecord(BaseModel):
+    """Persisted out-of-band operator approval for one staged change.
+
+    Stored in its own ``change_approval`` custom object (separate from ``staged_change``)
+    so staging/updating a change cannot clobber or forge an approval, approvals survive
+    restarts, and approvals are shared across processes (e.g. FastAPI host, MCP server,
+    and CLI approval tool). ``items_sha256`` binds the approval to the staged change's
+    exact kind and items so a tampered change cannot reuse an older approval.
+    """
+
+    change_id: str
+    approved_by: str
+    approved_at: datetime
+    items_sha256: str | None = None
+
+
+def items_digest(change: StagedChange, payload: Any = None) -> str:
+    """Deterministic SHA-256 digest of everything an apply of ``change`` writes from:
+    its kind, its items, and ``payload`` -- the promotion or campaign draft stored
+    beside it (``None`` for every other kind). A campaign apply writes the draft, not
+    the items, so a digest of the items alone would let the draft change under an
+    approval."""
+    canonical = json.dumps(
+        {
+            "kind": change.kind.value,
+            "items": [item.model_dump(mode="json") for item in change.items],
+            "payload": payload,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def ensure_types(commerce: Commerce) -> None:
-    """Create the ``staged_change`` custom object type. Idempotent."""
+    """Create the ``staged_change`` and ``change_approval`` custom object types. Idempotent."""
     ensure_payload_type(commerce, STAGED_TYPE, STAGED_DISPLAY)
+    ensure_payload_type(commerce, APPROVAL_TYPE, APPROVAL_DISPLAY)
+
+
+def save_approval_sync(commerce: Commerce, record: ApprovalRecord) -> None:
+    """Synchronously persist an :class:`ApprovalRecord` on ``commerce``."""
+    put_payload(
+        commerce,
+        APPROVAL_TYPE,
+        APPROVAL_DISPLAY,
+        record.model_dump(mode="json"),
+        object_handle=record.change_id,
+    )
+
+
+def build_approval_sync(commerce: Commerce, change_id: str, approved_by: str) -> ApprovalRecord:
+    """Build and synchronously persist an approval for ``change_id``, bound by
+    ``items_sha256`` to the ``staged_change`` as it is stored right now. There is no
+    approving a change that does not exist: an approval bound to nothing would be one
+    ``apply_change`` has to refuse anyway."""
+    ensure_types(commerce)
+    staged_obj = find_object(commerce, STAGED_TYPE, object_handle=change_id)
+    if staged_obj is None:
+        raise ChangeNotApplicable(f"no change with id {change_id!r} to approve")
+    stored = payload_of(staged_obj)
+    digest = items_digest(StagedChange.model_validate(stored), stored.get("payload"))
+    record = ApprovalRecord(
+        change_id=change_id,
+        approved_by=approved_by,
+        approved_at=datetime.now(UTC),
+        items_sha256=digest,
+    )
+    save_approval_sync(commerce, record)
+    return record
+
+
+async def save_approval(store: EngineStore, record: ApprovalRecord) -> None:
+    """Persist an :class:`ApprovalRecord` under the store's write lock."""
+    await write_payload(
+        store,
+        APPROVAL_TYPE,
+        APPROVAL_DISPLAY,
+        record.model_dump(mode="json"),
+        lock_key=f"change_approval:{record.change_id}",
+        object_handle=record.change_id,
+    )
+
+
+async def load_approval(store: EngineStore, change_id: str) -> ApprovalRecord | None:
+    """Load the persisted approval for ``change_id``, or ``None`` if unapproved."""
+    record = await read_payload(store, APPROVAL_TYPE, object_handle=change_id)
+    if record is None:
+        return None
+    return ApprovalRecord.model_validate(record)
+
+
+async def list_approvals(store: EngineStore) -> dict[str, ApprovalRecord]:
+    """Every persisted approval keyed by ``change_id``."""
+
+    def body(c: Commerce) -> list[Any]:
+        if c.custom_objects.get_type_by_handle(APPROVAL_TYPE) is None:
+            return []
+        return list_payloads(c, APPROVAL_TYPE)
+
+    payloads = await store.call(body)
+    records = [ApprovalRecord.model_validate(p) for p in payloads]
+    return {rec.change_id: rec for rec in records}
 
 
 async def save(
@@ -92,6 +204,11 @@ async def save(
     record = change.model_dump(mode="json")
     record["evidence"] = [item.model_dump() for item in evidence or []]
     record["payload"] = stored_payload if payload is _UNSET else payload
+    # The apply-in-progress mark (see `mark_apply_started`) survives every save except
+    # the one that records the apply as done.
+    started = None if existing is None else existing.get(APPLY_STARTED_KEY)
+    if started is not None and change.status is not ChangeStatus.APPLIED:
+        record[APPLY_STARTED_KEY] = started
     await write_payload(
         store,
         STAGED_TYPE,
@@ -123,6 +240,48 @@ async def load_change_payload(store: EngineStore, change_id: str) -> Any:
     other kind (and for an unknown change id)."""
     record = await read_payload(store, STAGED_TYPE, object_handle=change_id)
     return None if record is None else record.get("payload")
+
+
+async def _set_apply_started(store: EngineStore, change_id: str, value: str | None) -> None:
+    record = await read_payload(store, STAGED_TYPE, object_handle=change_id)
+    if record is None:
+        return
+    if value is None:
+        record.pop(APPLY_STARTED_KEY, None)
+    else:
+        record[APPLY_STARTED_KEY] = value
+    await write_payload(
+        store,
+        STAGED_TYPE,
+        STAGED_DISPLAY,
+        record,
+        lock_key=f"staged_change:{change_id}",
+        object_handle=change_id,
+    )
+
+
+async def mark_apply_started(store: EngineStore, change_id: str) -> None:
+    """Record, before the first live write, that an apply of ``change_id`` has begun.
+
+    An apply is several writes -- the live state, an activity-log entry, the change's
+    own ``APPLIED`` status -- and the engine offers no transaction across them. This
+    mark is what makes the gap safe: it is written first, removed only by the save that
+    records the apply as done (or by :func:`clear_apply_started`, when nothing was
+    written), and ``EngineMerchant.apply_change`` refuses a change that still carries
+    it. A change interrupted between its live write and its status flip therefore stays
+    visibly unfinished instead of being applied a second time."""
+    await _set_apply_started(store, change_id, datetime.now(UTC).isoformat())
+
+
+async def clear_apply_started(store: EngineStore, change_id: str) -> None:
+    """Remove the mark for an apply that failed before writing any live state."""
+    await _set_apply_started(store, change_id, None)
+
+
+async def apply_started(store: EngineStore, change_id: str) -> str | None:
+    """When an unfinished apply of ``change_id`` began, or ``None`` if there is none."""
+    record = await read_payload(store, STAGED_TYPE, object_handle=change_id)
+    return None if record is None else record.get(APPLY_STARTED_KEY)
 
 
 async def pending(store: EngineStore) -> list[StagedChange]:
@@ -219,7 +378,13 @@ async def stage_listing_update(
         raise GuardrailViolation(violations)
 
     summary = truncate_display(f"Update listing content for {listing_id}", 200)
-    change = new_change(ChangeKind.LISTING_UPDATE, summary, change_items, operator)
+    change = new_change(
+        ChangeKind.LISTING_UPDATE,
+        summary,
+        change_items,
+        operator,
+        guardrail_notes=[_STAGED_ONLY_NOTE],
+    )
     await save(store, change)
     return change
 
@@ -255,7 +420,14 @@ async def stage_price_update(
         raise GuardrailViolation(violations)
 
     summary = truncate_display("Update price for " + ", ".join(i.listing_id for i in items), 200)
-    change = new_change(ChangeKind.PRICE_UPDATE, summary, change_items, operator, currency="USD")
+    change = new_change(
+        ChangeKind.PRICE_UPDATE,
+        summary,
+        change_items,
+        operator,
+        currency="USD",
+        guardrail_notes=[_STAGED_ONLY_NOTE],
+    )
     await save(store, change)
     return change
 
@@ -307,7 +479,13 @@ async def stage_inventory_action(
     summary = truncate_display(
         "Inventory action for " + ", ".join(i.listing_id for i in items), 200
     )
-    change = new_change(ChangeKind.INVENTORY_ACTION, summary, change_items, operator)
+    change = new_change(
+        ChangeKind.INVENTORY_ACTION,
+        summary,
+        change_items,
+        operator,
+        guardrail_notes=[_STAGED_ONLY_NOTE],
+    )
     await save(store, change)
     return change
 
@@ -339,7 +517,14 @@ async def stage_promotion(
         raise GuardrailViolation(violations)
 
     summary = truncate_display(f"Promotion {promotion.name!r}", 200)
-    change = new_change(ChangeKind.PROMOTION, summary, change_items, operator, currency="USD")
+    change = new_change(
+        ChangeKind.PROMOTION,
+        summary,
+        change_items,
+        operator,
+        currency="USD",
+        guardrail_notes=[_STAGED_ONLY_NOTE],
+    )
     # The draft goes on the record's own `payload` field, not into `guardrail_notes` --
     # that field is guardrail prose shown to the model, not a JSON blob for apply.py to
     # read back positionally.
@@ -388,6 +573,7 @@ async def stage_campaign(
         change_items,
         operator,
         currency="USD" if campaign.budget is not None else None,
+        guardrail_notes=[_STAGED_ONLY_NOTE],
     )
     await save(store, change, payload=campaign.model_dump(mode="json"))
     return change

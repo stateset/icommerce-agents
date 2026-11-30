@@ -15,6 +15,8 @@ heuristic missed (``EngineStore.readonly_sql``), and the result is capped at
 
 from __future__ import annotations
 
+import sqlite3
+import time
 from typing import Any
 
 from merchant_agent.types import AnalysisTable
@@ -23,6 +25,9 @@ from engine_backend.store import EngineStore
 
 ROW_CAP = 100
 CHAR_CAP = 8000
+QUERY_TIMEOUT_SECONDS = 2.0
+MAX_VM_STEPS = 500_000
+_PROGRESS_INTERVAL = 10_000
 
 SCHEMA = """\
 Read-only tables (a single SELECT, capped at 100 rows / 8000 characters):
@@ -49,17 +54,48 @@ def check_statement(sql: str) -> str:
     return statement.rstrip(";")
 
 
-async def run_query(store: EngineStore, sql: str) -> AnalysisTable:
-    """One capped, read-only ``SELECT`` against the store's own SQLite file."""
+async def run_query(
+    store: EngineStore,
+    sql: str,
+    *,
+    timeout_seconds: float = QUERY_TIMEOUT_SECONDS,
+    max_vm_steps: int = MAX_VM_STEPS,
+) -> AnalysisTable:
+    """One capped, read-only ``SELECT`` against the store's own SQLite file.
+
+    Guarded by a SQLite progress handler (wall-clock timeout and VM-step budget) so a
+    pathological model-authored join cannot pin a worker thread indefinitely."""
     statement = check_statement(sql)
 
     # A read, off the loop via ``store.call`` -- like ``catalog.list_variants``, the
     # other caller of ``readonly_sql``, this runs on a worker thread so the
     # thread-local connection it opens is never touched from the event-loop thread.
     def body(_c: Any) -> AnalysisTable:
-        cursor = store.readonly_sql().execute(statement)
-        columns = [d[0] for d in cursor.description] if cursor.description else []
-        fetched = cursor.fetchmany(ROW_CAP + 1)
+        conn = store.readonly_sql()
+        deadline = time.monotonic() + timeout_seconds
+        steps = 0
+
+        def _guard() -> int:
+            nonlocal steps
+            steps += _PROGRESS_INTERVAL
+            if steps > max_vm_steps or time.monotonic() > deadline:
+                return 1
+            return 0
+
+        conn.set_progress_handler(_guard, _PROGRESS_INTERVAL)
+        try:
+            cursor = conn.execute(statement)
+            columns = [d[0] for d in cursor.description] if cursor.description else []
+            fetched = cursor.fetchmany(ROW_CAP + 1)
+        except sqlite3.OperationalError as error:
+            if "interrupted" in str(error).lower():
+                raise TimeoutError(
+                    "analysis query exceeded execution limit; narrow the query or add filters"
+                ) from error
+            raise
+        finally:
+            conn.set_progress_handler(None, 0)
+
         truncated = len(fetched) > ROW_CAP
         fetched = fetched[:ROW_CAP]
 
