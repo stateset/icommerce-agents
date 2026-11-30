@@ -50,7 +50,6 @@ from typing import Any
 
 import httpx
 from fastapi.testclient import TestClient
-from merchant_agent.changes import ChangeNotApplicable
 from merchant_agent.types import InventoryActionItem, MerchantSessionContext, PriceUpdateItem
 from stateset_embedded import CreateProductVariantInput
 
@@ -212,14 +211,19 @@ def _drive_tour(
     )
 
     result.narrate(f"Attempting to apply {price_change.change_id} with NO approval...")
-    try:
-        asyncio.run(merchant.apply_change(backend_session, price_change.change_id))
-    except ChangeNotApplicable as error:
+    unapproved_response = http.post(
+        f"/merchant/changes/{price_change.change_id}/apply", headers=merchant_headers
+    )
+    if unapproved_response.status_code == 409:
         result.refused_unapproved_apply = True
-        result.narrate(f"Refused, as expected: {error}")
+        detail = unapproved_response.json().get("detail", unapproved_response.text)
+        result.narrate(f"Refused, as expected: {detail}")
     else:
         result.refused_unapproved_apply = False
-        result.fail(f"the unapproved apply of {price_change.change_id} SUCCEEDED")
+        result.fail(
+            f"the unapproved apply of {price_change.change_id} was not refused "
+            f"(status={unapproved_response.status_code}): {unapproved_response.text}"
+        )
         return result
 
     result.narrate(
@@ -232,21 +236,18 @@ def _drive_tour(
     if approve_response.status_code != 200:
         result.fail(f"approve did not succeed: {approve_response.text}")
         return result
-    # `approve` only ever marks an in-memory `_approved` set on the `EngineMerchant`
-    # instance it is called on -- it writes nothing to the store -- so the HTTP call
-    # above marked the host's own instance, not this script's `merchant`. This mirrors
-    # that mark locally so `merchant.apply_change` below sees it approved. FRAGILE: if
-    # `approve` (or what `apply_change` checks) ever grows a second side effect --
-    # persisting to the store, say, or checking anything beyond `_approved` -- this
-    # local call stops being an accurate stand-in and the two instances can silently
-    # desync, e.g. a change the host considers approved that this script's apply
-    # refuses, or the reverse. There is no cross-check to catch that today; the fix if
-    # it does happen is a real apply route in `host/app.py`, not another mirror call.
-    merchant.approve(price_change.change_id, OPERATOR)
 
-    result.narrate(f"Applying {price_change.change_id}...")
-    applied_price = asyncio.run(merchant.apply_change(backend_session, price_change.change_id))
-    price_evidence = asyncio.run(load_evidence(store, applied_price.change_id))
+    result.narrate(
+        f"Applying {price_change.change_id} "
+        f"(POST /merchant/changes/{price_change.change_id}/apply)..."
+    )
+    apply_price_response = http.post(
+        f"/merchant/changes/{price_change.change_id}/apply", headers=merchant_headers
+    )
+    if apply_price_response.status_code != 200:
+        result.fail(f"apply did not succeed: {apply_price_response.text}")
+        return result
+    price_evidence = asyncio.run(load_evidence(store, price_change.change_id))
     if [item.kind for item in price_evidence] != ["activity_log"]:
         result.fail(f"expected activity_log evidence, got: {price_evidence}")
         return result
@@ -282,11 +283,15 @@ def _drive_tour(
     if approve_restock.status_code != 200:
         result.fail(f"approve did not succeed: {approve_restock.text}")
         return result
-    merchant.approve(restock_change.change_id, OPERATOR)  # see the FRAGILE note above
 
     result.narrate(f"Applying {restock_change.change_id}...")
-    applied_restock = asyncio.run(merchant.apply_change(backend_session, restock_change.change_id))
-    restock_evidence = asyncio.run(load_evidence(store, applied_restock.change_id))
+    apply_restock_response = http.post(
+        f"/merchant/changes/{restock_change.change_id}/apply", headers=merchant_headers
+    )
+    if apply_restock_response.status_code != 200:
+        result.fail(f"apply did not succeed: {apply_restock_response.text}")
+        return result
+    restock_evidence = asyncio.run(load_evidence(store, restock_change.change_id))
     if [item.kind for item in restock_evidence] != ["kernel_receipt"]:
         result.fail(f"expected kernel_receipt evidence, got: {restock_evidence}")
         return result

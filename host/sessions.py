@@ -9,6 +9,7 @@ message list it extends in place, and the session state (``ShoppingSessionState`
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,6 +23,7 @@ class ChatSession[StateT: BaseModel]:
     session_id: str
     state: StateT
     messages: list[dict[str, Any]] = field(default_factory=list)
+    turn_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class SessionRegistry[StateT: BaseModel]:
@@ -40,6 +42,11 @@ class SessionRegistry[StateT: BaseModel]:
 
     def get(self, session_id: str) -> ChatSession[StateT] | None:
         return self._sessions.get(session_id)
+
+    def discard(self, session_id: str) -> None:
+        """Drop a session's transcript and state, if it has any. Called when the engine
+        store unbinds the session (``EngineStore.on_unbind``)."""
+        self._sessions.pop(session_id, None)
 
     def require(self, session_id: str) -> ChatSession[StateT]:
         try:

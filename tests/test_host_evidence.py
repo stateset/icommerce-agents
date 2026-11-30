@@ -1,4 +1,5 @@
-"""`host/app.py` attaches a structured `evidence` field to the `change_update` event, read
+"""`host/merchant_routes.py` attaches a structured `evidence` field to the `change_update`
+event, read
 from the persisted staged-change record (`engine_backend.staging.load_evidence`) -- never
 parsed out of `guardrail_notes` prose.
 
@@ -13,7 +14,7 @@ import inspect
 from merchant_agent.types import InventoryActionItem, MerchantSessionContext, PriceUpdateItem
 from stateset_embedded import CreateProductVariantInput
 
-import host.app as host_app
+import host.merchant_routes as host_app
 from engine_backend.merchant import EngineMerchant
 from engine_backend.staging import load_evidence
 
@@ -82,7 +83,7 @@ async def test_the_host_change_update_event_carries_the_structured_field_verbati
 
 def test_no_regex_remains_anywhere_in_the_evidence_path():
     """The old coupling was a `re.compile` pinned to `merchant.py`'s wording. Assert
-    outright that `host/app.py` no longer imports or uses `re` at all.
+    outright that `host/merchant_routes.py` no longer imports or uses `re` at all.
 
     This is a source-text check, not a guarantee: `from re import search as _s` (or any
     other alias/indirection) would slip past it. It catches the coupling this module

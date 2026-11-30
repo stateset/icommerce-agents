@@ -49,7 +49,7 @@ def _wait_for_host(base_url: str, timeout: float = 30.0) -> bool:
     return False
 
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--web", action="store_true", help="also start the storefront and merchant web apps"
@@ -63,7 +63,20 @@ def main() -> int:
         ),
     )
     parser.add_argument("--db", default=str(REPO_ROOT / "data" / "demo.db"))
-    args = parser.parse_args()
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help=(
+            "address the FastAPI host listens on. Loopback by default: the host "
+            "authenticates no one unless MERCHANT_OPERATOR_TOKEN is set, so anything "
+            "wider puts refunds within reach of whoever can reach the port"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    args = parse_args()
 
     Path(args.db).parent.mkdir(parents=True, exist_ok=True)
 
@@ -84,7 +97,7 @@ def main() -> int:
             "scripts.run_demo:build_app",
             "--factory",
             "--host",
-            "0.0.0.0",
+            args.host,
             "--port",
             "8000",
         ],

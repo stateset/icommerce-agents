@@ -218,7 +218,7 @@ def test_capabilities_reports_presence_never_validity(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     c = client(tmp_path)
     body = c.get("/capabilities").json()
-    assert body == {"assistant": "unconfigured"}
+    assert body == {"assistant": "unconfigured", "operator_auth": "open"}
     assert "key" not in str(body).lower()
 
 
