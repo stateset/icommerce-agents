@@ -183,24 +183,6 @@ def build_router(d: Deployment) -> APIRouter:
         cart_id = storefront.session_cart_id(session.session_id)
         if cart_id is None:
             raise HTTPException(status_code=409, detail="no cart to check out")
-        # `checkout.commit` does not look at stock, and there is no reservation flow in
-        # this repo (docs/enforcement.md), so without this an order for more than the
-        # store holds completes with a sealed receipt. Checked here, on the one route
-        # that completes an order, rather than on every cart edit; it is a check and
-        # then a commit, not a reservation, so two checkouts racing for the last unit
-        # can still both pass it.
-        short = await storefront.stock_shortfalls(cart_id)
-        if short:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "error_code": "cart.insufficient_stock",
-                    "error_message": "; ".join(
-                        f"{sku}: {wanted} in the cart, {available} available"
-                        for sku, wanted, available in short
-                    ),
-                },
-            )
         customer = await store.call(lambda c: c.customers.get(binding.subject_id))
         addr = request.shipping_address if request is not None else None
 
@@ -231,9 +213,29 @@ def build_router(d: Deployment) -> APIRouter:
             )
 
         await store.write(session.session_id, set_address)
-        receipt = await kernel.execute(
-            "checkout.commit", {"cart_id": cart_id}, idempotency_key=f"checkout-{cart_id}"
-        )
+        async with store.exclusive("checkout"):
+            # `checkout.commit` does not look at stock, and there is no reservation flow in
+            # this repo (docs/enforcement.md), so without this an order for more than the
+            # store holds completes with a sealed receipt. Checked here, on the one route
+            # that completes an order, rather than on every cart edit. The check and
+            # the commit run as one step under `store.exclusive` -- the commit is what
+            # allocates the stock, so two carts racing for the last units would otherwise
+            # both pass the check before either order had taken them.
+            short = await storefront.stock_shortfalls(cart_id)
+            if short:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error_code": "cart.insufficient_stock",
+                        "error_message": "; ".join(
+                            f"{sku}: {wanted} in the cart, {available} available"
+                            for sku, wanted, available in short
+                        ),
+                    },
+                )
+            receipt = await kernel.execute(
+                "checkout.commit", {"cart_id": cart_id}, idempotency_key=f"checkout-{cart_id}"
+            )
         if not receipt.ok:
             raise HTTPException(
                 status_code=422,

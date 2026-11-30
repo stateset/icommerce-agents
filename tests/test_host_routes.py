@@ -288,3 +288,28 @@ def test_a_refund_of_an_unknown_payment_is_a_404(tmp_path):
         "/merchant/payments/pay-nope/refund", json={"amount": "1.00"}, headers=operator(c)
     )
     assert response.status_code == 404
+
+
+async def test_two_checkouts_racing_for_the_last_units_cannot_both_complete(tmp_path):
+    """Four tents in stock, two carts of three. The stock check and the commit have to
+    be one step, or both carts pass the check before either order allocates."""
+    import httpx
+
+    app = create_app(str(tmp_path / "store.db"))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://host") as c:
+        carts = []
+        for _ in range(2):
+            headers = {"X-Session-Id": (await c.post("/shopping/session")).json()["session_id"]}
+            await c.post(
+                "/shopping/cart/add",
+                json={"product_id": "TENT-RIDGE-TAN", "quantity": 3},
+                headers=headers,
+            )
+            carts.append(headers)
+
+        responses = await asyncio.gather(
+            *(c.post("/shopping/checkout", headers=headers) for headers in carts)
+        )
+
+    assert sorted(r.status_code for r in responses) == [200, 409]

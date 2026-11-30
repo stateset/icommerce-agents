@@ -27,7 +27,8 @@ engine, and never a model.
   `tests/test_staging.py`, `tests/test_merchant_writes.py`).
 - What `apply_change` refuses on its own — a stale price, a second write after an
   interrupted apply, a concurrent apply or discard, an approval that does not cover the
-  draft (`tests/test_apply_integrity.py`) — and the out-of-band approval CLI
+  draft (`tests/test_apply_integrity.py`), the same change applied from two real processes at
+  once (`tests/test_apply_multiprocess.py`) — and the out-of-band approval CLI
   (`tests/test_approve_cli.py`).
 - The host's direct routes: cart edits and their input bounds, the checkout stock check
   and shipping address, and the portal's approve / apply / discard / refund
@@ -86,12 +87,6 @@ those two dev origins; `tests/test_web_build.py` still only proves the apps buil
 this closes the gap above it.
 
 ## What the suite does not cover
-
-- **Two real processes applying one change.** `tests/test_apply_integrity.py` drives
-  two `EngineStore` handles on one file inside one process, which is enough to exercise
-  the `flock` (it is held per open file, not per process) but is not two processes.
-- **A checkout race for the last unit.** The stock check on `POST /shopping/checkout`
-  is a check and then a commit; nothing tests, or prevents, two of them interleaving.
 
 - **Whether a real model, given these tools and this prompt, behaves correctly.** Every
   test above either calls the gate/engine/backend directly or drives a scripted fake

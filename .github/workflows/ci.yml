@@ -108,7 +108,7 @@ jobs:
       - name: start the host (no ANTHROPIC_API_KEY -- capabilities reports unconfigured)
         run: |
           DEMO_DB_PATH=/tmp/ci-web-tour.db nohup python -m uvicorn scripts.run_demo:build_app \
-            --factory --host 0.0.0.0 --port 8000 > /tmp/host.log 2>&1 &
+            --factory --host 127.0.0.1 --port 8000 > /tmp/host.log 2>&1 &
           for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:8000/capabilities && exit 0
             sleep 1

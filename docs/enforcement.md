@@ -192,9 +192,12 @@ whichever path reached it (`tests/test_apply_integrity.py`):
 - **Reserve stock.** `checkout.commit` does not look at the stock ledger and this repo
   drives no reservation flow (above). `POST /shopping/checkout` therefore checks each
   cart line against `inventory.get_stock` and answers 409 `cart.insufficient_stock`
-  rather than commit an order for more than the store holds. It is a check followed by
-  a commit, not a reservation: two checkouts racing for the last unit can both pass. A
-  SKU with no inventory item at all is untracked and is not checked.
+  rather than commit an order for more than the store holds. The commit is what
+  allocates the stock, so the check and the commit run as one step under
+  `EngineStore.exclusive`: two carts racing for the last units cannot both complete,
+  on one host or across two on the same store file. It is still not a reservation —
+  nothing is held for a cart before checkout, so stock can be gone by the time a
+  shopper clicks. A SKU with no inventory item at all is untracked and is not checked.
 
 ## The MCP path's approval is weaker than the HTTP host's
 
