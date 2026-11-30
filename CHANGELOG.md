@@ -5,6 +5,8 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-11-30
+
 ### Added
 
 - A cart holds the stock in it. Each cart edit reserves the cart's units in the engine
@@ -18,6 +20,13 @@ the authoritative commit-level record; notable operator-visible changes are list
 - A custom store's brand now reaches the places that still said ACME Supply: what the
   two MCP servers tell a connecting client, the browser tab titles, the placeholder
   address on a demo order, and the web apps' "could not reach the API" message.
+
+### Fixed
+
+- `tests/test_store_multiprocess.py` no longer depends on when the garbage collector
+  runs. It failed when unrelated code was added to `engine_backend/store.py`, because a
+  connection it meant to keep open was closed by a collection. The pinned connection's
+  rationale was re-measured on four SQLite versions and recorded in `docs/mapping.md`.
 
 ## [0.13.0] - 2026-11-30
 
@@ -208,7 +217,8 @@ the authoritative commit-level record; notable operator-visible changes are list
 - Authenticated same-origin web BFFs, Prometheus metrics, online backups, and hardened
   production configuration validation.
 
-[Unreleased]: https://github.com/stateset/icommerce-agents/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/stateset/icommerce-agents/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/stateset/icommerce-agents/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/stateset/icommerce-agents/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/stateset/icommerce-agents/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/stateset/icommerce-agents/compare/v0.10.0...v0.11.0
