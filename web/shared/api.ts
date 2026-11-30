@@ -5,7 +5,7 @@ import type { Capabilities } from "./types";
 // demo path used by scripts and browser checks.
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "/api/commerce";
 
-export const UNREACHABLE = "Couldn't reach the ACME Supply API. Start it and try again.";
+export const UNREACHABLE = "Couldn't reach the store's API. Start it and try again.";
 
 export async function healthy(): Promise<boolean> {
   try {

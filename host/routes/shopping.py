@@ -12,6 +12,8 @@ from typing import Any
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from engine_backend.store_file import brand_name
+
 from ..context import HostContext, build_cart_address
 from ..schemas import (
     CartAddRequest,
@@ -155,7 +157,7 @@ def build_router(ctx: HostContext) -> APIRouter:
                 first_name=customer.first_name or "",
                 last_name=customer.last_name or "",
                 company=None,
-                line1="1 Demo Placeholder Way (ACME Supply fictional address)",
+                line1=f"1 Demo Placeholder Way ({brand_name()} fictional address)",
                 line2=None,
                 city="Fictional",
                 state="ZZ",

@@ -5,6 +5,12 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+### Changed
+
+- A custom store's brand now reaches the places that still said ACME Supply: what the
+  two MCP servers tell a connecting client, the browser tab titles, the placeholder
+  address on a demo order, and the web apps' "could not reach the API" message.
+
 ## [0.13.0] - 2026-11-30
 
 ### Added

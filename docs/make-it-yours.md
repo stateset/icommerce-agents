@@ -31,7 +31,7 @@ roaster; copy it and edit.
 
 | Field | Required | What it becomes |
 |---|---|---|
-| `brand_name` | no (default `ACME Supply`) | The name both agents speak for, the merchant agent's store name, and the heading of both web apps |
+| `brand_name` | no (default `ACME Supply`) | The name both agents speak for, the merchant agent's store name, the heading and tab title of both web apps, and what the MCP servers call the store |
 | `products[].name`, `description` | name | A product in the engine catalog |
 | `products[].variants[]` | at least one | A purchasable SKU: `sku` (unique in the file), `name`, `price` (a decimal string, two places at most), `stock` (whole units, default 0) |
 | `products[].merch` | no | Everything the shopping agent shows beyond name and price: `brand`, `category`, `rating`, `review_count`, `review_highlights`, `attributes`, `specs`, `long_description`, `unit_cost`, `option_names`, `variant_options`, `labels`, `image_url` |
@@ -93,7 +93,10 @@ ask the merchant agent for a listing, or stage a price change and approve it.
 - **Product disclosures.** ACME's per-product materials and origin facts are part of its
   seed, not of the store file; a custom store has none until you add them in
   `engine_backend/content.py`.
-- **Page titles and the MCP server names.** The browser tab titles in
-  `web/*/app/layout.tsx` and the `acme-*` MCP server names are still ACME's.
+- **The MCP server names.** The servers still register as `acme-storefront` and
+  `acme-merchant-back-office`, because client configurations refer to them by name.
+  What they tell a connecting client about themselves uses your brand. The browser tab
+  titles follow your brand once the page has loaded; the static title in
+  `web/*/app/layout.tsx`, shown for a moment before that, is still ACME's.
 - **The live evals.** `evals/` grades the agents against ACME's catalog and cannot grade
   a custom store.

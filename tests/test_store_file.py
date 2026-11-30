@@ -177,3 +177,38 @@ def test_a_bad_store_file_stops_the_host_before_it_opens_a_store(tmp_path, monke
         create_app(str(tmp_path / "never.db"))
 
     assert not (tmp_path / "never.db").exists()
+
+
+def test_the_mcp_servers_describe_the_files_brand(custom_store):
+    from mcp_servers import merchant, shopping
+
+    for module in (shopping, merchant):
+        instructions = module.server_instructions()
+        assert "Juniper Coffee Roasters" in instructions
+        assert "ACME" not in instructions
+
+
+def test_the_mcp_servers_describe_acme_without_a_store_file(monkeypatch):
+    from mcp_servers import merchant, shopping
+
+    monkeypatch.delenv("ICOMMERCE_STORE_FILE", raising=False)
+    assert "ACME Supply storefront tools" in shopping.server_instructions()
+    assert "ACME Supply merchant back-office tools" in merchant.server_instructions()
+
+
+def test_a_demo_order_from_the_custom_store_does_not_carry_acmes_address(custom_store):
+    client = TestClient(custom_store)
+    headers = {"X-Session-Id": client.post("/shopping/session").json()["session_id"]}
+    client.post(
+        "/shopping/cart/add", headers=headers, json={"product_id": "ESPRESSO-250G", "quantity": 1}
+    )
+    assert client.post("/shopping/checkout", headers=headers).status_code == 200
+
+    rows = (
+        custom_store.state.context.store.readonly_sql()
+        .execute("SELECT shipping_address FROM orders")
+        .fetchall()
+    )
+    assert rows
+    assert all("ACME" not in str(row[0]) for row in rows)
+    assert any("Juniper Coffee Roasters" in str(row[0]) for row in rows)
