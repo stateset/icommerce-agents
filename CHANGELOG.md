@@ -29,6 +29,15 @@ the authoritative commit-level record; notable operator-visible changes are list
   with an unfinished apply can only be closed through reconciliation.
 - `POST /shopping/cart/add` returns 404 for a product the store does not have, instead
   of 200 with an unchanged cart.
+### Added
+
+- `docker compose up --build` runs the host, storefront, portal and keyless tour in one
+  container, with no local Python, Node or glibc requirement.
+- `scripts/run_demo.py` takes `--host-port`, `--storefront-port` and `--portal-port`
+  (or `ICOMMERCE_HOST_PORT`, `STOREFRONT_PORT`, `PORTAL_PORT`), wires the host's allowed
+  origins and the web apps' host URL to match, and names a port that is already in use
+  instead of failing inside a child process.
+- `.env.example`.
 
 ## [0.11.0] - 2026-09-05
 

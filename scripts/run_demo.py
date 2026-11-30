@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the reference demo: the FastAPI host on :8000, and with ``--web`` the two Next.js
-web apps (``web/storefront``, ``web/portal``) alongside it. ``--web`` degrades to a
+web apps (``web/storefront`` on :3000, ``web/portal`` on :3100) alongside it. Each port
+can be moved with a flag or an environment variable; see ``--help``. ``--web`` degrades to a
 warning rather than crashing if a web app's ``package.json`` is missing.
 
 ``--tour`` runs ``scripts/tour.py`` against this same running host over HTTP
@@ -17,9 +18,12 @@ from __future__ import annotations
 
 import argparse
 import os
+import socket
 import subprocess
 import sys
 import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -29,11 +33,13 @@ STOREFRONT_WEB = REPO_ROOT / "web" / "storefront"
 MERCHANT_WEB = REPO_ROOT / "web" / "portal"
 
 
-def _run_web_app(path: Path, port: int) -> subprocess.Popen | None:
+def _run_web_app(path: Path, port: int, env: Mapping[str, str]) -> subprocess.Popen | None:
     if not (path / "package.json").exists():
         print(f"warning: {path} has no package.json yet; skipping its dev server")
         return None
-    return subprocess.Popen(["npm", "run", "dev", "--", "--port", str(port)], cwd=path)
+    return subprocess.Popen(
+        ["npm", "run", "dev", "--", "--port", str(port)], cwd=path, env=dict(env)
+    )
 
 
 def _wait_for_host(base_url: str, timeout: float = 30.0) -> bool:
@@ -49,10 +55,42 @@ def _wait_for_host(base_url: str, timeout: float = 30.0) -> bool:
     return False
 
 
-def main() -> int:
-    from host.logs import configure_logging
+def _port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a port number") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"{port} is not between 1 and 65535")
+    return port
 
-    configure_logging()
+
+@dataclass(frozen=True)
+class DemoPlan:
+    """Everything ``main`` is about to start, decided before anything is started."""
+
+    web: bool
+    tour: bool
+    db: str
+    host_port: int
+    storefront_port: int
+    portal_port: int
+    host_env: dict[str, str]
+    web_env: dict[str, str]
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.host_port}"
+
+
+def plan(argv: Sequence[str] | None, environ: Mapping[str, str]) -> DemoPlan:
+    """Parse ``argv`` over ``environ`` into what to run and how its parts find each other.
+
+    The host only accepts browser origins it has been told about, and each web app's
+    server side calls the host at ``ICOMMERCE_API_URL``. Both default to the stock
+    ports, so moving a port means telling the other side -- unless the caller already
+    set that variable, in which case it is theirs.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--web", action="store_true", help="also start the storefront and merchant web apps"
@@ -66,19 +104,86 @@ def main() -> int:
         ),
     )
     parser.add_argument("--db", default=str(REPO_ROOT / "data" / "demo.db"))
-    args = parser.parse_args()
+    for flag, variable, default, what in (
+        ("--host-port", "ICOMMERCE_HOST_PORT", "8000", "the host"),
+        ("--storefront-port", "STOREFRONT_PORT", "3000", "the storefront"),
+        ("--portal-port", "PORTAL_PORT", "3100", "the merchant portal"),
+    ):
+        parser.add_argument(
+            flag,
+            type=_port,
+            default=environ.get(variable, default),
+            help=f"port for {what} (default {default}, or ${variable})",
+        )
+    args = parser.parse_args(argv)
+    # argparse applies `type` to string defaults, so an environment value is checked too.
 
-    Path(args.db).parent.mkdir(parents=True, exist_ok=True)
+    host_env = {"DEMO_DB_PATH": args.db}
+    if "ICOMMERCE_ALLOWED_ORIGINS" not in environ:
+        host_env["ICOMMERCE_ALLOWED_ORIGINS"] = ",".join(
+            f"http://{name}:{port}"
+            for port in (args.storefront_port, args.portal_port)
+            for name in ("localhost", "127.0.0.1")
+        )
+    web_env: dict[str, str] = {}
+    if "ICOMMERCE_API_URL" not in environ:
+        web_env["ICOMMERCE_API_URL"] = f"http://127.0.0.1:{args.host_port}"
+    return DemoPlan(
+        web=args.web,
+        tour=args.tour,
+        db=args.db,
+        host_port=args.host_port,
+        storefront_port=args.storefront_port,
+        portal_port=args.portal_port,
+        host_env=host_env,
+        web_env=web_env,
+    )
+
+
+def ports_in_use(demo: DemoPlan) -> list[str]:
+    """One line per port something else is already listening on, naming its flag."""
+    wanted = [("the host", "--host-port", demo.host_port)]
+    if demo.web:
+        wanted += [
+            ("the storefront", "--storefront-port", demo.storefront_port),
+            ("the merchant portal", "--portal-port", demo.portal_port),
+        ]
+    problems = []
+    for what, flag, port in wanted:
+        with socket.socket() as probe:
+            probe.settimeout(0.5)
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                problems.append(f"port {port} is already in use; move {what} with {flag}")
+    return problems
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    from host.logs import configure_logging
+
+    demo = plan(argv, os.environ)
+    problems = ports_in_use(demo)
+    if problems:
+        for problem in problems:
+            print(f"error: {problem}", file=sys.stderr)
+        return 2
+    configure_logging()
+
+    Path(demo.db).parent.mkdir(parents=True, exist_ok=True)
 
     processes: list[subprocess.Popen] = []
-    if args.web:
-        for path, port in ((STOREFRONT_WEB, 3000), (MERCHANT_WEB, 3100)):
-            process = _run_web_app(path, port)
+    if demo.web:
+        web_env = os.environ | demo.web_env
+        for path, port in (
+            (STOREFRONT_WEB, demo.storefront_port),
+            (MERCHANT_WEB, demo.portal_port),
+        ):
+            process = _run_web_app(path, port, web_env)
             if process is not None:
                 processes.append(process)
+        print(f"storefront: http://localhost:{demo.storefront_port}", flush=True)
+        print(f"merchant portal: http://localhost:{demo.portal_port}", flush=True)
+    print(f"host: {demo.base_url}", flush=True)
 
-    uvicorn_env = {"DEMO_DB_PATH": args.db}
-    env = os.environ | uvicorn_env
     host_process = subprocess.Popen(
         [
             sys.executable,
@@ -89,24 +194,23 @@ def main() -> int:
             "--host",
             "0.0.0.0",
             "--port",
-            "8000",
+            str(demo.host_port),
             "--log-config",
             str(REPO_ROOT / "config" / "uvicorn-logging.json"),
         ],
         cwd=REPO_ROOT,
-        env=env,
+        env=os.environ | demo.host_env,
     )
-    base_url = "http://127.0.0.1:8000"
     try:
-        if args.tour:
-            if _wait_for_host(base_url):
+        if demo.tour:
+            if _wait_for_host(demo.base_url):
                 from scripts.tour import main as tour_main
 
-                tour_rc = tour_main(["--db", args.db, "--base-url", base_url])
+                tour_rc = tour_main(["--db", demo.db, "--base-url", demo.base_url])
                 if tour_rc != 0:
                     print(f"warning: --tour exited {tour_rc}")
             else:
-                print("warning: host never came up on :8000; skipping --tour")
+                print(f"warning: host never came up on :{demo.host_port}; skipping --tour")
         host_process.wait()
     except KeyboardInterrupt:
         pass

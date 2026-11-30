@@ -17,6 +17,24 @@ record as equivalent.
 
 ## Quick start
 
+### With Docker
+
+The only prerequisite is Docker with Compose 2.24 or newer.
+
+```bash
+git clone --recurse-submodules https://github.com/stateset/icommerce-agents.git
+cd icommerce-agents
+docker compose up --build
+```
+
+This builds one image with the host and both web apps, runs the keyless tour, and
+serves the storefront at <http://localhost:3000>, the merchant portal at
+<http://localhost:3100>, and the host at <http://localhost:8000>. The ports are
+published on `127.0.0.1` only, because the demo signs every visitor in as a seeded
+customer or operator.
+
+### From source
+
 Prerequisites: Python 3.12, Node 20.9 or newer, and a system with glibc 2.34 or newer
 for the prebuilt `stateset-embedded` wheel. Older glibc versions can build the engine
 from source with Rust and maturin.
@@ -35,9 +53,18 @@ Open the storefront at <http://localhost:3000> and the merchant portal at
 completed checkout, an approval refusal, an applied price change, and an applied
 restock. The portal then renders both evidence types described below.
 
+### Keys and ports
+
 An Anthropic key is optional for the deterministic demo and test suite. Set
 `ANTHROPIC_API_KEY` only when you want live Claude conversations or behavioral evals.
-Identity-linked keys also require `ANTHROPIC_WORKSPACE_ID`.
+Identity-linked keys also require `ANTHROPIC_WORKSPACE_ID`. Copy `.env.example` to
+`.env` to set them; both start paths read that file.
+
+If a port is taken, `run_demo.py` says which one and exits. Move it with
+`--storefront-port`, `--portal-port` or `--host-port`, or with `STOREFRONT_PORT`,
+`PORTAL_PORT` or `ICOMMERCE_HOST_PORT`, which `docker compose` honours too. The host's
+allowed browser origins and each web app's host URL follow the ports unless
+`ICOMMERCE_ALLOWED_ORIGINS` or `ICOMMERCE_API_URL` is already set.
 
 ## What this reference implementation proves
 

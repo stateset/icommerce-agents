@@ -1,0 +1,12 @@
+.git
+.venv
+**/node_modules
+**/.next
+**/__pycache__
+data
+*.db
+*.db-shm
+*.db-wal
+*.turn-locks
+.env
+release-evidence
