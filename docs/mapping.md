@@ -160,6 +160,12 @@ and the connection's own `mode=ro` guard (see `tests/test_merchant_reads.py`).
 stock reservation but cannot list them, so a cart's pending holds are found with one
 parameterized `SELECT` over `inventory_reservations` joined to `inventory_items`.
 
+`engine_backend/catalog.py`'s `all_products` is another: `products.list()` leaves
+archived products out and takes no option to include them, so their ids are read with one
+parameterized `SELECT` and each is fetched through the bound `products.get`. `archived`
+is the engine's off-sale status and what a merchant's "pause" writes; without this read a
+paused listing would disappear from the merchant's own view and could not be reactivated.
+
 `scripts/check.py` scans `engine_backend/*.py` for every function whose body reaches
 `readonly_sql()` and fails if `docs/mapping.md` does not name it; `list_variants`,
 `run_query` and `execute_analysis_query` are named above for that reason. It also fails

@@ -281,6 +281,14 @@ def upgrade_control_schema(connection: sqlite3.Connection, now: str) -> None:
         "CREATE INDEX IF NOT EXISTS idx_icommerce_agent_rate_limits_window_start "
         "ON icommerce_agent_rate_limits(window_start)"
     )
+    # A repair, not a schema change, so it carries no version and is safe to repeat.
+    # A merchant's "pause" used to write the status `paused`, which the engine cannot
+    # read back: one such row makes every product read fail. `archived` is the engine's
+    # own off-sale status and what a pause writes now.
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'products'"
+    ).fetchone():
+        connection.execute("UPDATE products SET status = 'archived' WHERE status = 'paused'")
     if installed_version < 1:
         connection.execute(
             "INSERT INTO icommerce_agent_schema_migrations "

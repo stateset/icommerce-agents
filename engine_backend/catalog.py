@@ -83,6 +83,70 @@ async def list_variants(store: EngineStore, product_id: str) -> list[ProductVari
     return await store.call(body)
 
 
+# The engine's product statuses are ``draft``, ``active`` and ``archived``, and it cannot
+# read any other value back: one row holding something else makes every product read
+# fail. ``archived`` is its off-sale status, and what a merchant's "pause" writes. The
+# merchant-facing word for it stays "paused".
+ARCHIVED = "archived"
+PAUSED_LABEL = "paused"
+
+
+def on_sale(product: Product) -> bool:
+    """Whether shoppers may see and buy ``product``.
+
+    Only a pause takes a product off sale. The engine creates every product as
+    ``draft`` and nothing here promotes it, so ``draft`` is the status of everything
+    the store sells; ``active`` is what a merchant's "activate" writes.
+    """
+    return str(product.status).lower() != ARCHIVED
+
+
+def status_label(product: Product) -> str:
+    """A product's status in the merchant's words: ``paused`` for the engine's
+    ``archived``, otherwise the engine's own value."""
+    status = str(product.status).lower()
+    return PAUSED_LABEL if status == ARCHIVED else status
+
+
+def engine_status(label: str) -> str:
+    """The value to store for a merchant-facing status."""
+    return ARCHIVED if label == PAUSED_LABEL else label
+
+
+def get_product(commerce: Commerce, product_id: str) -> Product | None:
+    """``products.get`` for an id that may not be a product id at all. The engine
+    raises ``ValueError`` for anything that is not a UUID -- a variant SKU, say --
+    where every caller here wants "no such product"."""
+    try:
+        return commerce.products.get(product_id)
+    except ValueError:
+        return None
+
+
+async def all_products(store: EngineStore) -> list[Product]:
+    """Every product, paused ones included.
+
+    ``products.list()`` leaves archived products out and takes no option to include
+    them, so their ids are read with one ``SELECT`` on ``readonly_sql()`` and each is
+    fetched through the binding. Without this a paused listing would vanish from the
+    merchant's own view and could never be reactivated.
+    """
+    listed = await store.call(lambda c: c.products.list())
+    seen = {product.id for product in listed}
+    archived_ids = [
+        str(row[0])
+        for row in store.readonly_sql()
+        .execute("SELECT id FROM products WHERE lower(status) = ?", (ARCHIVED,))
+        .fetchall()
+    ]
+
+    def fetch(commerce: Commerce) -> list[Product]:
+        found = (get_product(commerce, product_id) for product_id in archived_ids)
+        return [product for product in found if product is not None and product.id not in seen]
+
+    return listed + await store.call(fetch)
+
+
 @dataclass
 class CatalogRow:
     product: Product
@@ -102,7 +166,7 @@ async def resolve_product_and_merch(
 ) -> tuple[Product, Merchandising] | None:
     """``listing_id`` resolved to its product and merchandising, whether it names a
     product family directly or one of its variant SKUs."""
-    product = await store.call(lambda c: c.products.get(listing_id))
+    product = await store.call(lambda c: get_product(c, listing_id))
     if product is not None:
         return product, await read_merchandising(store, listing_id)
     row = await resolve_variant_row(store, listing_id)
@@ -118,8 +182,9 @@ def stock_reader(sku: str) -> Callable[[Commerce], Any]:
 
 
 async def catalog_rows(store: EngineStore) -> list[CatalogRow]:
-    """Every purchasable variant with its product, merchandising, and stock."""
-    products = await store.call(lambda c: c.products.list())
+    """Every variant with its product, merchandising, and stock -- paused products
+    included, so shopper-facing readers filter with :func:`on_sale`."""
+    products = await all_products(store)
     rows: list[CatalogRow] = []
     for product in products:
         merch = await read_merchandising(store, product.id)

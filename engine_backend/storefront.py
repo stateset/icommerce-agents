@@ -43,6 +43,7 @@ from engine_backend.catalog import (
     Merchandising,
     catalog_rows,
     list_variants,
+    on_sale,
     read_merchandising,
 )
 from engine_backend.listings import (
@@ -182,6 +183,12 @@ class EngineStorefront(StorefrontBackend):
         self, session: ShoppingSessionContext, product_id: str
     ) -> ProductDetails | None:
         resolution = await resolve_family_or_variant(self.store, product_id)
+
+        # A paused product does not exist as far as a shopper is concerned.
+        if isinstance(resolution, FamilyResolution) and not on_sale(resolution.product):
+            return None
+        if isinstance(resolution, VariantResolution) and not on_sale(resolution.row.product):
+            return None
 
         if isinstance(resolution, FamilyResolution):
             family = _to_product(
@@ -412,6 +419,32 @@ class EngineStorefront(StorefrontBackend):
         """Host-only, inside both guards: put the holds back after a commit that failed."""
         await self.store.write("cart-holds", lambda c: self._rehold(c, cart_id))
 
+    async def is_on_sale(self, sku: str) -> bool:
+        """Host-only: whether ``sku`` exists and its product has not been paused."""
+
+        def body(c: Commerce) -> bool:
+            variant = c.products.get_variant_by_sku(sku)
+            if variant is None:
+                return False
+            product = c.products.get(variant.product_id)
+            return product is not None and on_sale(product)
+
+        return await self.store.call(body)
+
+    async def lines_off_sale(self, cart_id: str) -> list[str]:
+        """Host-only: SKUs in the cart whose product was paused after they were added."""
+
+        def body(c: Commerce) -> list[str]:
+            off = []
+            for item in c.carts.get_items(cart_id):
+                variant = c.products.get_variant_by_sku(item.sku)
+                product = None if variant is None else c.products.get(variant.product_id)
+                if product is not None and not on_sale(product):
+                    off.append(item.sku)
+            return off
+
+        return await self.store.call(body)
+
     async def stock_shortfalls(self, cart_id: str) -> list[tuple[str, int, int]]:
         """Host-only, not part of :class:`StorefrontBackend`: ``(sku, quantity in the
         cart, quantity this cart can have)`` for every cart line asking for more than
@@ -478,6 +511,9 @@ class EngineStorefront(StorefrontBackend):
             variant = c.products.get_variant_by_sku(product_id)
             if variant is None:
                 return
+            product = c.products.get(variant.product_id)
+            if product is None or not on_sale(product):
+                return  # off sale: the same silent no-op as a SKU the store lacks
             existing = next((i for i in c.carts.get_items(cart_id) if i.sku == product_id), None)
             if existing is not None:
                 new_quantity = min(existing.quantity + max(1, quantity), self.max_quantity_per_item)

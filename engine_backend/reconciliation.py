@@ -9,7 +9,12 @@ from pydantic import BaseModel
 
 from engine_backend import custom_objects, money
 from engine_backend.apply import CAMPAIGN_TYPE
-from engine_backend.catalog import resolve_product_and_merch, resolve_variant_row, stock_reader
+from engine_backend.catalog import (
+    resolve_product_and_merch,
+    resolve_variant_row,
+    status_label,
+    stock_reader,
+)
 from engine_backend.store import EngineStore
 
 
@@ -90,7 +95,7 @@ async def assess(
 
         if change.kind is ChangeKind.INVENTORY_ACTION and item.field == "status":
             resolved = await resolve_product_and_merch(store, item.target)
-            observed = None if resolved is None else resolved[0].status
+            observed = None if resolved is None else status_label(resolved[0])
             items.append(_classified(item.target, item.field, item.before, item.after, observed))
             continue
 

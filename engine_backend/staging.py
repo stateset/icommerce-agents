@@ -34,7 +34,13 @@ from pydantic import BaseModel
 from stateset_embedded import Commerce
 
 from engine_backend import money
-from engine_backend.catalog import catalog_rows, resolve_product_and_merch, stock_reader
+from engine_backend.catalog import (
+    PAUSED_LABEL,
+    catalog_rows,
+    resolve_product_and_merch,
+    status_label,
+    stock_reader,
+)
 from engine_backend.custom_objects import (
     ensure_payload_type,
     list_payloads,
@@ -341,8 +347,9 @@ async def stage_inventory_action(
             if resolved is None:
                 raise ChangeNotApplicable(f"no listing with id {item.listing_id!r}")
             product, _merch = resolved
-            before_status = product.status
-            after_status = "active" if item.action == "activate" else "paused"
+            # In the merchant's words; `apply` translates "paused" to the engine's value.
+            before_status = status_label(product)
+            after_status = "active" if item.action == "activate" else PAUSED_LABEL
             change_items.append(
                 ChangeItem(
                     target=item.listing_id,

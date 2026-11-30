@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from shopping_agent.types import SearchFilters
 
-from engine_backend.catalog import CatalogRow, catalog_rows
+from engine_backend.catalog import CatalogRow, catalog_rows, on_sale
 from engine_backend.store import EngineStore
 
 
@@ -58,11 +58,22 @@ def _passes(row: CatalogRow, filters: SearchFilters) -> bool:
 
 
 async def search(
-    store: EngineStore, query: str, filters: SearchFilters | None, limit: int
+    store: EngineStore,
+    query: str,
+    filters: SearchFilters | None,
+    limit: int,
+    *,
+    include_paused: bool = False,
 ) -> list[CatalogRow]:
+    """``include_paused`` is for the merchant, who searches their whole catalog;
+    shoppers search what is on sale."""
     filters = filters or SearchFilters()
     terms = [t for t in query.lower().split() if t]
-    rows = [r for r in await catalog_rows(store) if _passes(r, filters)]
+    rows = [
+        r
+        for r in await catalog_rows(store)
+        if (include_paused or on_sale(r.product)) and _passes(r, filters)
+    ]
     if terms:
         rows = [r for r in rows if score(r, terms) > 0]
 

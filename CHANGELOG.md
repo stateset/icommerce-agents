@@ -5,6 +5,21 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+### Fixed
+
+- Pausing a listing no longer breaks the store. An applied "pause" wrote the status
+  `paused`, which the engine cannot read back, so every later call that listed or read
+  products failed for shoppers and the merchant alike. A pause now writes the engine's
+  `archived` status, shown to the merchant as "paused"; a store already holding the bad
+  value is repaired when it is opened.
+- A paused product is no longer for sale. It is left out of the assistant's search and
+  product details, cannot be added to a bag, and a bag already holding it cannot be
+  checked out or quoted for stablecoin payment.
+- The merchant can stage a listing update, pause or reactivation for a listing named by
+  its SKU. Resolving a SKU raised "Invalid UUID", so for single-variant listings none of
+  these could be staged.
+- The merchant still sees paused listings and can reactivate them.
+
 ## [0.14.0] - 2026-11-30
 
 ### Added

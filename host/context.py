@@ -172,6 +172,7 @@ class HostContext:
                     if paid_cart_digest is not None:
                         await self.require_paid_cart(session_id, cart_id, paid_cart_digest)
                     await self.store.write(session_id, set_address)
+                    await self.require_sellable(cart_id)
                     await self.require_stock(cart_id)
                     receipt = await self.kernel.execute(
                         "checkout.commit",
@@ -210,6 +211,20 @@ class HostContext:
             raise PaymentConflict("paid cart is no longer attached to its session")
         if digest(await self.cart_payment_snapshot(session, cart_id)) != paid_digest:
             raise PaymentConflict("cart changed after it was paid for")
+
+    async def require_sellable(self, cart_id: str) -> None:
+        """409 ``cart.unavailable_product`` when a cart holds a product that was paused
+        after it was added. A pause takes effect on bags that already hold the product,
+        not only on new ones."""
+        off = await self.storefront.lines_off_sale(cart_id)
+        if off:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error_code": "cart.unavailable_product",
+                    "error_message": "no longer for sale: " + ", ".join(off),
+                },
+            )
 
     async def require_stock(self, cart_id: str) -> None:
         """409 ``cart.insufficient_stock`` when a cart line exceeds tracked stock."""

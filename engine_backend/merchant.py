@@ -204,7 +204,9 @@ class EngineMerchant(MerchantBackend):
         limit: int = 8,
     ) -> list[Listing]:
         search_filters = SearchFilters(category=filters.category) if filters else None
-        rows = await engine_search(self.store, query, search_filters, max(limit * 3, limit))
+        rows = await engine_search(
+            self.store, query, search_filters, max(limit * 3, limit), include_paused=True
+        )
         listings: list[Listing] = []
         # One catalog scan for the whole result set, not one per family result.
         every_row: list[CatalogRow] | None = None

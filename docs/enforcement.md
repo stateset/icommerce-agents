@@ -136,6 +136,15 @@ carts racing for the last units cannot both complete, on one worker or several. 
 itself is held still by `EngineStorefront.cart_guard`, which every cart edit also takes,
 so an edit cannot land between the check and the commit and be committed unchecked.
 
+A paused product is not for sale. The engine's product statuses are `draft`, `active` and
+`archived`; a merchant's "pause" writes `archived` (shown to the merchant as "paused"),
+and `catalog.on_sale` is the one rule shopper-facing code reads: the assistant's search
+and product details leave a paused product out, `add_to_cart` and `POST
+/shopping/cart/add` refuse it (`product.unavailable`), and `commit_cart` refuses a cart
+that holds one (`cart.unavailable_product`), so a pause also takes effect on bags that
+already hold the product. `draft` is on sale: the engine creates every product as
+`draft`, the seeded store included.
+
 A cart also holds the stock in it. Every cart edit replaces the cart's holds with one
 `inventory.reserve` per line (`EngineStorefront._hold_cart`), which takes the units out
 of what is available to everyone else for `ICOMMERCE_CART_HOLD_SECONDS` (default 1800;

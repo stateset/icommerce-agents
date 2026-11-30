@@ -62,6 +62,7 @@ def build_router(ctx: HostContext) -> APIRouter:
         # store does not hold. Stock can still be taken between this quote and its
         # settlement; the commit behind a settled payment checks again and parks the
         # payment for operator reconciliation rather than oversell.
+        await ctx.require_sellable(cart_id)
         await ctx.require_stock(cart_id)
         customer = await store.call(lambda c: c.customers.get(binding.subject_id))
         shipping = request.shipping_address.model_dump(mode="json")

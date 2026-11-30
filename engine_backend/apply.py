@@ -23,8 +23,10 @@ from stateset_embedded import Commerce
 
 from engine_backend import custom_objects, money, staging
 from engine_backend.catalog import (
+    engine_status,
     resolve_product_and_merch,
     resolve_variant_row,
+    status_label,
     write_merchandising,
 )
 from engine_backend.kernel import KernelClient
@@ -92,7 +94,7 @@ async def validate_preconditions(
             if item.field != "status":
                 continue
             resolved = await resolve_product_and_merch(ctx.store, item.target)
-            current = None if resolved is None else resolved[0].status
+            current = None if resolved is None else status_label(resolved[0])
             if current != item.before:
                 raise ChangeNotApplicable(
                     f"{item.target} status changed since this change was staged "
@@ -290,7 +292,8 @@ async def _apply_status_change(
     await ctx.store.write_sql(
         "UPDATE products SET status = ?, "
         "updated_at = datetime('now'), version = version + 1 WHERE id = ?",
-        (str(item.after), product.id),
+        # never the merchant's word for it: the engine cannot read `paused` back
+        (engine_status(str(item.after)), product.id),
     )
     return await _log_apply(ctx, change, f"set status of {item.target} to {item.after}")
 

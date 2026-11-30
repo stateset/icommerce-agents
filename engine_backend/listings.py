@@ -148,6 +148,8 @@ def _content_quality(merch: Merchandising) -> Literal["good", "needs_work", "poo
 def _status(
     product_status: str, in_stock: bool
 ) -> Literal["active", "paused", "draft", "out_of_stock"]:
+    if product_status == "archived":
+        return "paused"
     if product_status == "active" or product_status not in _STATUSES:
         return "active" if in_stock else "out_of_stock"
     return cast(Literal["active", "paused", "draft", "out_of_stock"], product_status)

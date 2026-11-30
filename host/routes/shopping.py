@@ -66,6 +66,14 @@ def build_router(ctx: HostContext) -> APIRouter:
             raise HTTPException(
                 status_code=404, detail=f"no product with id {request.product_id!r}"
             )
+        if not await storefront.is_on_sale(request.product_id):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error_code": "product.unavailable",
+                    "error_message": f"{request.product_id} is not for sale right now",
+                },
+            )
         cart = await storefront.add_to_cart(session, request.product_id, request.quantity)
         return await _cart_payload(session, cart)
 
