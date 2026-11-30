@@ -72,7 +72,7 @@ async def search(
     rows = [
         r
         for r in await catalog_rows(store)
-        if (include_paused or on_sale(r.product)) and _passes(r, filters)
+        if (include_paused or on_sale(r.product, r.merch)) and _passes(r, filters)
     ]
     if terms:
         rows = [r for r in rows if score(r, terms) > 0]

@@ -346,9 +346,8 @@ async def stage_inventory_action(
             resolved = await resolve_product_and_merch(store, item.listing_id)
             if resolved is None:
                 raise ChangeNotApplicable(f"no listing with id {item.listing_id!r}")
-            product, _merch = resolved
-            # In the merchant's words; `apply` translates "paused" to the engine's value.
-            before_status = status_label(product)
+            # In the merchant's words: "paused" is the adapter's flag, not an engine status.
+            before_status = status_label(*resolved)
             after_status = "active" if item.action == "activate" else PAUSED_LABEL
             change_items.append(
                 ChangeItem(

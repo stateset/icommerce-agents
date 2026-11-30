@@ -3,7 +3,9 @@
 `stage_inventory_action(action="pause")` used to write the status ``paused`` straight
 into the engine's products table. The engine knows ``draft``, ``active`` and
 ``archived``; it cannot read ``paused`` back, so after one applied pause every call that
-lists or reads products raised, for shoppers and the merchant alike.
+lists or reads products raised, for shoppers and the merchant alike. A pause is now the
+adapter's own flag beside the listing's merchandising, and the engine's status is only
+written through its own ``products.update``.
 """
 
 import sqlite3
@@ -122,3 +124,66 @@ async def test_an_unknown_listing_is_refused_not_crashed_on(store, kernel):
         await backend.stage_inventory_action(
             merchant_session(store), [InventoryActionItem(listing_id="NOT-A-SKU", action="pause")]
         )
+
+
+async def test_a_product_with_open_orders_can_be_paused(store, kernel):
+    """The seeded tent has an open order and a reservation; the engine would refuse to
+    unpublish it."""
+    backend = EngineMerchant(store, kernel)
+    with pytest.raises(RuntimeError, match="cannot unpublish"):
+        product_id = store.commerce.products.get_variant_by_sku("TENT-RIDGE-GRN").product_id
+        store.commerce.products.update(product_id, status="draft")
+
+    await _act(backend, store, "pause", "TENT-RIDGE-GRN")
+
+    listing = await backend.get_listing(merchant_session(store), "TENT-RIDGE-GRN")
+    assert listing is not None and listing.status == "paused"
+
+
+async def test_activating_a_draft_publishes_it(store, kernel):
+    from stateset_embedded import CreateProductVariantInput
+
+    store.commerce.products.create(
+        name="Unpublished thing",
+        description="Not announced yet.",
+        variants=[CreateProductVariantInput(sku="DRAFT-1", price=10.0, name="Default")],
+    )
+    store.commerce.inventory.create_item(
+        sku="DRAFT-1", name="Unpublished thing", initial_quantity=5
+    )
+    backend = EngineMerchant(store, kernel)
+    assert not await EngineStorefront(store).search_products(shopper(), "unpublished", None, 5)
+
+    published = await _act(backend, store, "activate", "DRAFT-1")
+
+    assert [(item.before, item.after) for item in published.items] == [("draft", "active")]
+    assert await EngineStorefront(store).search_products(shopper(), "unpublished", None, 5)
+
+
+def test_a_store_from_before_statuses_mattered_is_published_when_opened(engine_db):
+    """Older versions left every product a draft and sold it anyway. The engine now
+    sells only active products, so such a store would open with nothing for sale."""
+    path = engine_db("old.db")
+    store = EngineStore(path)
+    del store
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE products SET status = 'draft'")
+
+    reopened = EngineStore(path)
+
+    assert {product.status for product in reopened.commerce.products.list()} == {"active"}
+
+
+def test_a_draft_in_a_store_that_has_published_products_stays_a_draft(engine_db):
+    from stateset_embedded import CreateProductVariantInput
+
+    path = engine_db("mixed.db")
+    store = EngineStore(path)
+    draft = store.commerce.products.create(
+        name="Unpublished thing",
+        description="Not announced yet.",
+        variants=[CreateProductVariantInput(sku="DRAFT-1", price=10.0, name="Default")],
+    )
+    del store
+
+    assert EngineStore(path).commerce.products.get(draft.id).status == "draft"

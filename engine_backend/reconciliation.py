@@ -95,7 +95,7 @@ async def assess(
 
         if change.kind is ChangeKind.INVENTORY_ACTION and item.field == "status":
             resolved = await resolve_product_and_merch(store, item.target)
-            observed = None if resolved is None else status_label(resolved[0])
+            observed = None if resolved is None else status_label(*resolved)
             items.append(_classified(item.target, item.field, item.before, item.after, observed))
             continue
 

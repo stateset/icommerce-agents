@@ -4,9 +4,9 @@ The merchant agent can stage "pause this listing" and the operator can apply it.
 this, the status changed in the engine and nothing on the shopper's side read it: a
 paused product was still found, still added to bags, and still sold.
 
-Only ``paused`` takes a product off sale. The engine creates every product as
-``draft``, the seeded store and every store file included, and those are what the store
-sells; treating ``draft`` as unavailable would empty it.
+A product is for sale when the engine has it ``active`` and the merchant has not paused
+it. The engine creates products as ``draft`` and sells only ``active`` ones; seeding
+publishes what it creates.
 """
 
 import asyncio
@@ -30,18 +30,26 @@ def _shopper(client) -> dict[str, str]:
 
 
 def _set_status(client, sku: str, status: str) -> None:
-    """What applying a staged status change writes (`apply._apply_status_change`)."""
-    from engine_backend.catalog import engine_status
+    """What applying a staged pause or reactivation does (`apply._apply_status_change`)."""
+    from engine_backend.catalog import set_paused
 
     store = client.app.state.context.store
-    variant = store.commerce.products.get_variant_by_sku(sku)
-    asyncio.run(
-        store.write_sql(
-            "UPDATE products SET status = ?, updated_at = datetime('now'), "
-            "version = version + 1 WHERE id = ?",
-            (engine_status(status), variant.product_id),
-        )
+    product_id = store.commerce.products.get_variant_by_sku(sku).product_id
+    asyncio.run(set_paused(store, product_id, status == "paused"))
+
+
+def _new_draft(client, sku: str = "DRAFT-1") -> str:
+    """A product as the engine creates it: a draft, with stock, never published."""
+    from stateset_embedded import CreateProductVariantInput
+
+    commerce = client.app.state.context.store.commerce
+    commerce.products.create(
+        name="Unpublished thing",
+        description="Not announced yet.",
+        variants=[CreateProductVariantInput(sku=sku, price=10.0, name="Default")],
     )
+    commerce.inventory.create_item(sku=sku, name="Unpublished thing", initial_quantity=5)
+    return sku
 
 
 def _add(client, headers, sku=SKU):
@@ -114,13 +122,27 @@ def test_reactivating_a_product_puts_it_back_on_sale(client):
     assert client.post("/shopping/checkout", headers=headers).status_code == 200
 
 
-@pytest.mark.parametrize("status", ["draft", "active"])
-def test_only_a_pause_takes_a_product_off_sale(client, status):
+def test_a_draft_is_not_for_sale(client):
+    """The engine sells only `active` products, and so does the storefront."""
     headers = _shopper(client)
-    _set_status(client, SKU, status)
+    sku = _new_draft(client)
 
-    assert _add(client, headers).status_code == 200
-    assert client.post("/shopping/checkout", headers=headers).status_code == 200
+    refused = _add(client, headers, sku)
+
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["error_code"] == "product.unavailable"
+    assert not _search(client, headers, "unpublished")
+
+
+def test_a_pause_leaves_the_engines_status_alone(client):
+    """The engine refuses to unpublish a product that open orders still reference, and
+    a merchant must be able to stop selling one at any time, so a pause is the
+    adapter's own flag."""
+    _set_status(client, SKU, "paused")
+
+    store = client.app.state.context.store
+    product_id = store.commerce.products.get_variant_by_sku(SKU).product_id
+    assert store.commerce.products.get(product_id).status == "active"
 
 
 def test_the_assistant_is_told_a_paused_product_does_not_exist(client):

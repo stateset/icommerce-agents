@@ -5,13 +5,24 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+### Changed
+
+- The engine is `stateset-embedded` 1.40.0 (was 1.28.5). It sells only `active`
+  products, so seeding now publishes what it creates, and a store from an older version,
+  where every product was a draft, is published as it stood the first time it is opened.
+  Reinstall dependencies after updating (`pip install -e ".[dev]"`).
+- A product's description and status are written through the engine's own
+  `products.update`. Only a variant's price is still written with direct SQL.
+- A draft product is not for sale and not shown to shoppers. A merchant's "activate"
+  publishes it.
+
 ### Fixed
 
 - Pausing a listing no longer breaks the store. An applied "pause" wrote the status
   `paused`, which the engine cannot read back, so every later call that listed or read
-  products failed for shoppers and the merchant alike. A pause now writes the engine's
-  `archived` status, shown to the merchant as "paused"; a store already holding the bad
-  value is repaired when it is opened.
+  products failed for shoppers and the merchant alike. A pause is now the adapter's own
+  flag beside the listing, so a product with open orders can be paused too; a store
+  already holding the bad value is repaired when it is opened.
 - A paused product is no longer for sale. It is left out of the assistant's search and
   product details, cannot be added to a bag, and a bag already holding it cannot be
   checked out or quoted for stablecoin payment.

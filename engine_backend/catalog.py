@@ -3,7 +3,7 @@
 Merchandising fields (brand, category, imagery, ratings, review text, option values, unit
 cost) live in one custom object per product, owned by the product. Variants are read with a single
 parameterized SELECT on the read-only connection, because Commerce::get_variants exists in
-the Rust crate but is not bound in Python 1.28.5. docs/mapping.md lists that read.
+the Rust crate but is not bound in Python 1.40.0. docs/mapping.md lists that read.
 """
 
 from __future__ import annotations
@@ -39,6 +39,10 @@ class Merchandising(BaseModel):
     long_description: str | None = None
     specs: dict[str, str] = Field(default_factory=dict)
     variant_options: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # The merchant has taken this listing off sale. Adapter-owned on purpose: the engine
+    # refuses to unpublish a product that open orders or reservations still reference,
+    # and a merchant must be able to stop selling one at any time.
+    paused: bool = False
 
 
 MERCHANDISING_DISPLAY = "Merchandising"
@@ -83,34 +87,55 @@ async def list_variants(store: EngineStore, product_id: str) -> list[ProductVari
     return await store.call(body)
 
 
-# The engine's product statuses are ``draft``, ``active`` and ``archived``, and it cannot
-# read any other value back: one row holding something else makes every product read
-# fail. ``archived`` is its off-sale status, and what a merchant's "pause" writes. The
-# merchant-facing word for it stays "paused".
+# The engine's product statuses are ``draft``, ``active`` and ``archived``. It sells only
+# ``active`` products and cannot read any other value back. "Paused" is not one of them:
+# it is the adapter's own flag (``Merchandising.paused``), and the merchant-facing word
+# for an ``archived`` product too.
+ACTIVE = "active"
 ARCHIVED = "archived"
 PAUSED_LABEL = "paused"
 
 
-def on_sale(product: Product) -> bool:
-    """Whether shoppers may see and buy ``product``.
-
-    Only a pause takes a product off sale. The engine creates every product as
-    ``draft`` and nothing here promotes it, so ``draft`` is the status of everything
-    the store sells; ``active`` is what a merchant's "activate" writes.
-    """
-    return str(product.status).lower() != ARCHIVED
+def on_sale(product: Product, merch: Merchandising) -> bool:
+    """Whether shoppers may see and buy ``product``: the engine has it ``active`` and
+    the merchant has not paused it. This is the one rule shopper-facing code reads."""
+    return str(product.status).lower() == ACTIVE and not merch.paused
 
 
-def status_label(product: Product) -> str:
-    """A product's status in the merchant's words: ``paused`` for the engine's
-    ``archived``, otherwise the engine's own value."""
+def status_label(product: Product, merch: Merchandising) -> str:
+    """A product's status in the merchant's words: ``paused`` when they paused it (or
+    the engine has it archived), otherwise the engine's own value."""
     status = str(product.status).lower()
-    return PAUSED_LABEL if status == ARCHIVED else status
+    return PAUSED_LABEL if merch.paused or status == ARCHIVED else status
 
 
-def engine_status(label: str) -> str:
-    """The value to store for a merchant-facing status."""
-    return ARCHIVED if label == PAUSED_LABEL else label
+async def set_paused(store: EngineStore, product_id: str, paused: bool) -> None:
+    """Pause or reactivate a listing. Reactivating also publishes a product the engine
+    does not have ``active`` -- a draft, or one archived by an older version's pause."""
+    merch = await read_merchandising(store, product_id)
+    if merch.paused != paused:
+        await write_merchandising(store, product_id, merch.model_copy(update={"paused": paused}))
+    if not paused:
+
+        def publish(commerce: Commerce) -> None:
+            product = commerce.products.get(product_id)
+            if product is not None and str(product.status).lower() != ACTIVE:
+                commerce.products.update(product_id, status=ACTIVE)
+
+        await store.write(f"product:{product_id}", publish)
+
+
+async def sku_on_sale(store: EngineStore, sku: str) -> bool:
+    """Whether ``sku`` exists and its product is on sale."""
+
+    def find(commerce: Commerce) -> Product | None:
+        variant = commerce.products.get_variant_by_sku(sku)
+        return None if variant is None else commerce.products.get(variant.product_id)
+
+    product = await store.call(find)
+    if product is None:
+        return False
+    return on_sale(product, await read_merchandising(store, product.id))
 
 
 def get_product(commerce: Commerce, product_id: str) -> Product | None:
@@ -124,12 +149,13 @@ def get_product(commerce: Commerce, product_id: str) -> Product | None:
 
 
 async def all_products(store: EngineStore) -> list[Product]:
-    """Every product, paused ones included.
+    """Every product, archived ones included.
 
     ``products.list()`` leaves archived products out and takes no option to include
     them, so their ids are read with one ``SELECT`` on ``readonly_sql()`` and each is
-    fetched through the binding. Without this a paused listing would vanish from the
-    merchant's own view and could never be reactivated.
+    fetched through the binding. Nothing here archives a product any more, but a store
+    repaired from an older version's pause holds some, and without this they would
+    vanish from the merchant's own view and could never be reactivated.
     """
     listed = await store.call(lambda c: c.products.list())
     seen = {product.id for product in listed}

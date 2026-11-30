@@ -125,7 +125,7 @@ addition to normal merchant access. A production operator runbook
 must compare facilitator and block-explorer/RPC evidence before using it to refund,
 complete, or retry a payment.
 
-The stablecoin journal is adapter-owned because `stateset-embedded` 1.28.5's Python
+The stablecoin journal is adapter-owned because `stateset-embedded` 1.40.0's Python
 binding does not expose the engine's native x402 intent methods. StateSet remains the
 cart/order authority and its policy kernel still commits checkout. When the Python
 binding exposes native x402 intents, the adapter should dual-write/migrate these records

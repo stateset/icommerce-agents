@@ -4,7 +4,7 @@
 
 - Python 3.12 on Linux with glibc 2.34 or newer.
 - Node.js 22 for the two Next.js applications.
-- `stateset-embedded==1.28.5` and the exact `vendor/commerce-agents` submodule commit
+- `stateset-embedded==1.40.0` and the exact `vendor/commerce-agents` submodule commit
   recorded in `docs/mapping.md`.
 - One durable SQLite database on a single host-local filesystem, with one or more host
   worker processes on that machine. Network filesystems and active-active multi-host

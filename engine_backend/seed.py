@@ -250,6 +250,7 @@ def _seed_from_file(commerce: Commerce, store_file: StoreFile) -> None:
                 for v in entry.variants
             ],
         )
+        commerce.products.update(product.id, status="active")
         commerce.custom_objects.create_object(
             type_handle=MERCHANDISING_TYPE,
             values_json=json.dumps({"payload": entry.merch.model_dump()}),
@@ -299,6 +300,7 @@ def seed_store(commerce: Commerce, store_file: StoreFile | None = None) -> None:
                 for v in entry["variants"]
             ],
         )
+        commerce.products.update(product.id, status="active")
         commerce.custom_objects.create_object(
             type_handle=MERCHANDISING_TYPE,
             values_json=json.dumps({"payload": Merchandising(**entry["merch"]).model_dump()}),

@@ -289,6 +289,15 @@ def upgrade_control_schema(connection: sqlite3.Connection, now: str) -> None:
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'products'"
     ).fetchone():
         connection.execute("UPDATE products SET status = 'archived' WHERE status = 'paused'")
+        # Also a repair. Older versions never published anything: every product stayed a
+        # draft and was sold anyway. The engine now sells only active products, so a
+        # store with products and not one of them active predates that and is published
+        # as it stood. Once any product is active this never fires again, so a draft
+        # added later stays a draft.
+        if not connection.execute(
+            "SELECT 1 FROM products WHERE status = 'active' LIMIT 1"
+        ).fetchone():
+            connection.execute("UPDATE products SET status = 'active' WHERE status = 'draft'")
     if installed_version < 1:
         connection.execute(
             "INSERT INTO icommerce_agent_schema_migrations "
