@@ -27,6 +27,7 @@ class McpSettings:
     db_path: str
     memory_file: Path
     unsafe_env_var: str
+    transport: str = "http"
 
     @classmethod
     def shopping(cls, env: Mapping[str, str] | None = None) -> McpSettings:
@@ -42,6 +43,9 @@ class McpSettings:
                 e.get("STOREFRONT_MCP_MEMORY_FILE", str(REPO_ROOT / ".storefront_mcp_memory.json"))
             ),
             unsafe_env_var="STOREFRONT_MCP_UNSAFE_ALLOW_NO_AUTH",
+            transport=_transport(
+                e.get("STOREFRONT_MCP_TRANSPORT", "http"), "STOREFRONT_MCP_TRANSPORT"
+            ),
         ).validated()
 
     @classmethod
@@ -58,6 +62,7 @@ class McpSettings:
                 e.get("MERCHANT_MCP_MEMORY_FILE", str(REPO_ROOT / ".merchant_mcp_memory.json"))
             ),
             unsafe_env_var="MERCHANT_MCP_UNSAFE_ALLOW_NO_AUTH",
+            transport=_transport(e.get("MERCHANT_MCP_TRANSPORT", "http"), "MERCHANT_MCP_TRANSPORT"),
         ).validated()
 
     def validated(self) -> McpSettings:
@@ -76,6 +81,15 @@ class McpSettings:
     @property
     def url(self) -> str:
         return f"http://{self.host}:{self.port}/mcp"
+
+
+def _transport(value: str, name: str) -> str:
+    """``http`` serves streamable HTTP on the bind address for a client given a URL;
+    ``stdio`` serves the client that started this process, over its stdin and stdout."""
+    transport = value.strip().lower()
+    if transport not in {"http", "stdio"}:
+        raise ValueError(f"{name} must be 'http' or 'stdio', got {value!r}")
+    return transport
 
 
 def _port(value: str, name: str) -> int:
