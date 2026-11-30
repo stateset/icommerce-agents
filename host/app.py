@@ -34,6 +34,7 @@ from shopping_agent_runtime import ShoppingAgent
 
 from engine_backend import SKILLS_DIR
 from engine_backend.agent_config import merchant_agent_config, shopping_agent_config
+from engine_backend.cards import CardConfig, CardPayments, CardProvider
 from engine_backend.kernel import KernelClient
 from engine_backend.merchant import EngineMerchant
 from engine_backend.seed import seed_store
@@ -67,6 +68,8 @@ def create_app(
     stablecoin_config: StablecoinConfig | None = None,
     stablecoin_facilitator: Facilitator | None = None,
     stablecoin_refund_provider: RefundProvider | None = None,
+    card_config: CardConfig | None = None,
+    card_provider: CardProvider | None = None,
 ) -> FastAPI:
     """Build one deployment: one engine store (seeded), both backends, one kernel
     client bound to the host-owned policy and principal files, and both agents."""
@@ -77,6 +80,8 @@ def create_app(
     settings.validate(auth_config=authenticator.config)
     stablecoin_config = stablecoin_config or StablecoinConfig.from_env()
     stablecoin_config.validate()
+    card_config = card_config or CardConfig.from_env()
+    card_config.validate()
 
     # Read before the store is opened, so a bad store file leaves no database behind.
     store_file = configured_store_file()
@@ -95,6 +100,7 @@ def create_app(
         facilitator=stablecoin_facilitator,
         refund_provider=stablecoin_refund_provider,
     )
+    card_payments = CardPayments(store, card_config, card_provider)
     anthropic_client = build_anthropic_client()
     shopping_agent = ShoppingAgent(
         backend=storefront,
@@ -124,6 +130,8 @@ def create_app(
         authenticator=authenticator,
         stablecoin_config=stablecoin_config,
         stablecoin_payments=stablecoin_payments,
+        card_config=card_config,
+        card_payments=card_payments,
         anthropic_client=anthropic_client,
         shopping_agent=shopping_agent,
         merchant_agent=merchant_agent,
@@ -140,6 +148,7 @@ def create_app(
             if anthropic_client is not None:
                 cleanup.push_async_callback(anthropic_client.close)
             cleanup.push_async_callback(stablecoin_payments.aclose)
+            cleanup.push_async_callback(card_payments.aclose)
             yield
 
     app = FastAPI(title="StateSet iCommerce agents host", lifespan=lifespan)

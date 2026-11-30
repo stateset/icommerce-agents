@@ -5,6 +5,8 @@ import type { CartPayload } from "../../lib/types";
 
 const api = vi.hoisted(() => ({
   checkout: vi.fn(),
+  fetchCardPayment: vi.fn(),
+  startCardCheckout: vi.fn(),
   fetchStablecoinPayment: vi.fn(),
   quoteStablecoin: vi.fn(),
   settleStablecoin: vi.fn(),
@@ -19,6 +21,7 @@ vi.mock("../../lib/stablecoin", () => wallet);
 import { CartPanel } from "./CartPanel";
 
 const PENDING_KEY = "icommerce.pendingStablecoinPayment";
+const CARD_KEY = "icommerce.pendingCardPayment";
 const ACCOUNT = `0x${"ab".repeat(20)}`;
 
 const cart: CartPayload = {
@@ -51,6 +54,7 @@ beforeEach(() => {
   sessionStorage.clear();
   for (const fn of [...Object.values(api), ...Object.values(wallet)]) fn.mockReset();
   api.fetchStablecoinPayment.mockResolvedValue({ status: 404, body: null });
+  api.fetchCardPayment.mockResolvedValue({ status: 404, body: null });
 });
 afterEach(cleanup);
 
@@ -156,5 +160,83 @@ describe("CartPanel", () => {
     await waitFor(() => expect(screen.getByText("Order ORD-3")).toBeTruthy());
     expect(api.fetchStablecoinPayment).toHaveBeenCalledWith("pay-3", "s1");
     expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
+  });
+
+  it("sends the shopper to the card provider's page and remembers the payment", async () => {
+    api.startCardCheckout.mockResolvedValue({
+      status: 200,
+      body: { payment_id: "card_1", state: "pending", checkout_url: "https://pay.example/c/1" },
+    });
+    const leave = vi.fn();
+    render(
+      <CartPanel
+        cart={cart}
+        busy={false}
+        stablecoinAvailable={false}
+        cardAvailable
+        directCheckoutAvailable={false}
+        sessionId="s-1"
+        onLeave={leave}
+      />,
+    );
+    fireEvent.click(screen.getByText("Pay by card"));
+    fillShipping();
+    fireEvent.click(screen.getByText("Continue to secure card payment"));
+
+    await waitFor(() => expect(leave).toHaveBeenCalledWith("https://pay.example/c/1"));
+    expect(api.startCardCheckout.mock.calls[0][0]).toMatchObject({ first_name: "Rowan", country: "US" });
+    expect(JSON.parse(sessionStorage.getItem(CARD_KEY) ?? "{}")).toEqual({
+      paymentId: "card_1",
+      sessionId: "s-1",
+    });
+  });
+
+  it("shows the store's refusal when a card payment cannot be started", async () => {
+    api.startCardCheckout.mockResolvedValue({
+      status: 409,
+      body: { detail: { error_code: "cart.insufficient_stock", error_message: "TENT-RIDGE-TAN: 2 in the cart, 1 available" } },
+    });
+    const leave = vi.fn();
+    render(
+      <CartPanel cart={cart} busy={false} stablecoinAvailable={false} cardAvailable directCheckoutAvailable={false} sessionId="s-1" onLeave={leave} />,
+    );
+    fireEvent.click(screen.getByText("Pay by card"));
+    fillShipping();
+    fireEvent.click(screen.getByText("Continue to secure card payment"));
+
+    expect(await screen.findByText("TENT-RIDGE-TAN: 2 in the cart, 1 available")).toBeTruthy();
+    expect(leave).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(CARD_KEY)).toBeNull();
+  });
+
+  it("shows the order when the shopper returns from a paid card payment", async () => {
+    sessionStorage.setItem(CARD_KEY, JSON.stringify({ paymentId: "card_1", sessionId: "s-old" }));
+    api.fetchCardPayment.mockResolvedValue({
+      status: 200,
+      body: { payment_id: "card_1", state: "completed", order_number: "ORD-9" },
+    });
+    const placed = vi.fn();
+    render(
+      <CartPanel cart={cart} busy={false} stablecoinAvailable={false} cardAvailable directCheckoutAvailable={false} sessionId="s-new" onPlaced={placed} />,
+    );
+
+    expect(await screen.findByText("Order ORD-9")).toBeTruthy();
+    expect(api.fetchCardPayment).toHaveBeenCalledWith("card_1", "s-old");
+    expect(sessionStorage.getItem(CARD_KEY)).toBeNull();
+    expect(placed).toHaveBeenCalled();
+  });
+
+  it("tells a shopper whose paid card payment could not be ordered not to pay again", async () => {
+    sessionStorage.setItem(CARD_KEY, JSON.stringify({ paymentId: "card_1", sessionId: "s-old" }));
+    api.fetchCardPayment.mockResolvedValue({
+      status: 200,
+      body: { payment_id: "card_1", state: "paid_unfulfilled", order_number: null },
+    });
+    render(
+      <CartPanel cart={cart} busy={false} stablecoinAvailable={false} cardAvailable directCheckoutAvailable={false} sessionId="s-new" />,
+    );
+
+    expect(await screen.findByText(/was received but the order could not be placed/)).toBeTruthy();
+    expect(screen.getByText(/Do not pay again/)).toBeTruthy();
   });
 });

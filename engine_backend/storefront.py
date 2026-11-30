@@ -403,6 +403,12 @@ class EngineStorefront(StorefrontBackend):
         except InventoryCommitBusy:
             pass
 
+    async def refresh_cart_holds(self, cart_id: str) -> None:
+        """Host-only: restart the cart's hold timer, as an edit would. Used when a
+        shopper leaves to pay, so the hold covers the time they are away."""
+        async with self.cart_guard(cart_id):
+            await self._hold_cart(cart_id)
+
     async def release_cart_holds(self, cart_id: str) -> None:
         """Host-only, for checkout, inside both guards: free this cart's own holds so the
         commit's allocation is not counted on top of them."""

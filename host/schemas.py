@@ -37,6 +37,10 @@ class CheckoutRequest(BaseModel):
     shipping_address: ShippingAddressRequest | None = None
 
 
+class CardCheckoutRequest(BaseModel):
+    shipping_address: ShippingAddressRequest
+
+
 class StablecoinQuoteRequest(BaseModel):
     shipping_address: ShippingAddressRequest
     payer_address: str = Field(pattern=r"^0x[0-9a-fA-F]{40}$")
