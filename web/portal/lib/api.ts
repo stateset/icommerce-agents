@@ -100,7 +100,10 @@ export async function fetchStablecoinPayments(): Promise<
 
 export async function reconcileStablecoinPayment(
   paymentId: string,
-  resolution: "confirmed_settled" | "confirmed_not_settled",
+  resolution:
+    | "confirmed_settled"
+    | "confirmed_not_settled"
+    | "settled_unfulfilled",
   note: string,
   transactionHash?: string,
 ): Promise<ControlResult<StablecoinPayment>> {

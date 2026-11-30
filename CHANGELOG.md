@@ -5,6 +5,31 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+### Fixed
+
+- Checkout no longer oversells. `checkout.commit` allocates stock without checking it
+  and the engine's cart reservation call does not touch the ledger, so the host now
+  refuses a cart that exceeds tracked stock with 409 `cart.insufficient_stock`. The
+  check and the commit run as one step under a lock that also holds across workers on
+  the same store file. A stablecoin quote is refused the same way before any payment
+  challenge is issued.
+- A settled stablecoin payment whose stock was taken between quote and settlement is
+  parked in `reconciliation_required` instead of committing an order the store cannot
+  fill.
+- Cart edits and checkout take one per-cart lock, so an edit cannot land between the
+  stock check and the commit. A retried or reconciled stablecoin payment commits only
+  the cart it was quoted for; a cart changed after payment is refused.
+- A settled stablecoin payment that will never become an order can be closed and
+  refunded. `POST /merchant/stablecoin-payments/{id}/reconcile` takes a third
+  resolution, `settled_unfulfilled`, which requires a settlement transaction, closes the
+  payment for good and makes it refundable; the portal has a button for it. Payment
+  responses carry `refundable`.
+- `discard_change` and `apply_change` exclude each other. A discard that started while
+  an apply was writing used to report success for a change that went live. A change
+  with an unfinished apply can only be closed through reconciliation.
+- `POST /shopping/cart/add` returns 404 for a product the store does not have, instead
+  of 200 with an unchanged cart.
+
 ## [0.11.0] - 2026-09-05
 
 ### Changed

@@ -105,7 +105,13 @@ can read recent completed and recovery records at `GET /merchant/stablecoin-paym
 and submit externally
 verified chain truth to `POST /merchant/stablecoin-payments/{paymentId}/reconcile`. A
 confirmed transaction resumes the idempotent order commit; confirmed non-settlement
-makes the payment terminally failed. Each decision and operator note is kept in the
+makes the payment terminally failed. A resumed commit places an order only for the cart
+that was quoted and only if it is still in stock; otherwise the payment stays in
+`reconciliation_required`. When the order will not be placed at all -- the stock is
+gone, or the shopper changed the cart after paying -- the third resolution,
+`settled_unfulfilled`, closes the payment for good with its settlement transaction
+kept, and that is what makes it refundable through the refund routes below. It requires
+a settlement transaction, recorded or supplied, and cannot be undone. Each decision and operator note is kept in the
 private audit event table, while shopper status exposes only a generic resolution.
 The storefront stores only the non-secret payment id and original session id in
 `sessionStorage`; after a refresh or lost response it polls the durable status record,

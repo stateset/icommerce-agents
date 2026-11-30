@@ -8,8 +8,12 @@ resolvable, and it keeps provenance ids stable across turns for upstream's cart 
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
 from shopping_agent.backend import StorefrontBackend
 from shopping_agent.types import (
@@ -50,6 +54,7 @@ from engine_backend.listings import (
 from engine_backend.listings import shape as _shape_variant
 from engine_backend.search import search as engine_search
 from engine_backend.store import EngineStore
+from engine_backend.turn_locks import TurnLocks
 
 _STATUS_MAP: dict[str, OrderStatus] = {
     "pending": OrderStatus.PROCESSING,
@@ -129,6 +134,10 @@ def to_family(
     return _to_product(family_shape(product, variants, merch, rows))
 
 
+class InventoryCommitBusy(RuntimeError):
+    """Another worker held the inventory or a cart guard for longer than a caller waits."""
+
+
 class EngineStorefront(StorefrontBackend):
     def __init__(
         self,
@@ -140,6 +149,7 @@ class EngineStorefront(StorefrontBackend):
         self.checkout_base_url = checkout_base_url
         self.max_quantity_per_item = max_quantity_per_item
         self._cart_ids: dict[str, str] = {}
+        self._commit_locks = TurnLocks(store.db_path)
 
     # -- Catalog ------------------------------------------------------------------
 
@@ -274,6 +284,66 @@ class EngineStorefront(StorefrontBackend):
         cart_id = await self._cart_id(session)
         return await self._to_cart(cart_id)
 
+    @asynccontextmanager
+    async def inventory_commit(self, *, wait_seconds: float = 10.0) -> AsyncIterator[None]:
+        """Host-only: hold the one guard under which stock is checked and then committed.
+
+        ``checkout.commit`` allocates stock without looking at how much there is, so a
+        caller that checks first needs the check and the commit to be one step -- across
+        every worker on this store file, not just this one. The in-process lock is taken
+        first so tasks in one worker queue on the event loop; the ``flock`` behind it
+        (a :class:`TurnLocks` on the same directory the store's own uses) is what
+        another process honours. That lock is non-blocking, so it is polled, and a
+        caller that cannot get it within ``wait_seconds`` gets
+        :class:`InventoryCommitBusy` rather than committing unguarded.
+        """
+        async with self._guarded("inventory-commit", "inventory", wait_seconds):
+            yield
+
+    @asynccontextmanager
+    async def cart_guard(self, cart_id: str, *, wait_seconds: float = 10.0) -> AsyncIterator[None]:
+        """Hold one cart still: every edit takes this, and so does its checkout.
+
+        The stock check reads the cart and ``checkout.commit`` reads it again, so an
+        edit landing between the two would be committed unchecked. Edits arrive from
+        the host's routes and from the agent's tools in an MCP process, which is why
+        this is a file lock and not only an in-process one. Checkout takes it inside
+        :meth:`inventory_commit`; edits take it alone, so the order never inverts.
+        """
+        async with self._guarded(f"cart:{cart_id}", "cart", wait_seconds):
+            yield
+
+    @asynccontextmanager
+    async def _guarded(self, key: str, role: str, wait_seconds: float) -> AsyncIterator[None]:
+        async with self.store.serialized(key):
+            owner = uuid4().hex
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + wait_seconds
+            while not self._commit_locks.acquire(key, role, owner):
+                if loop.time() >= deadline:
+                    raise InventoryCommitBusy(f"{role} is held by another worker")
+                await asyncio.sleep(0.02)
+            try:
+                yield
+            finally:
+                self._commit_locks.release(owner)
+
+    async def stock_shortfalls(self, cart_id: str) -> list[tuple[str, int, int]]:
+        """Host-only, not part of :class:`StorefrontBackend`: ``(sku, quantity in the
+        cart, quantity available)`` for every cart line asking for more than the stock
+        ledger holds. A SKU with no inventory item at all is not tracked by the engine
+        and is left alone -- there is no figure to compare against."""
+
+        def body(c: Commerce) -> list[tuple[str, int, int]]:
+            short = []
+            for item in c.carts.get_items(cart_id):
+                stock = c.inventory.get_stock(item.sku)
+                if stock is not None and item.quantity > stock.total_available:
+                    short.append((item.sku, int(item.quantity), int(stock.total_available)))
+            return short
+
+        return await self.store.call(body)
+
     def session_cart_id(self, session_id: str) -> str | None:
         """Host-only, not part of :class:`StorefrontBackend`: the id of the cart *this
         session* created, or ``None`` when it has not created one yet.
@@ -332,7 +402,8 @@ class EngineStorefront(StorefrontBackend):
                 ),
             )
 
-        await self.store.write(session.session_id, body)
+        async with self.cart_guard(cart_id):
+            await self.store.write(session.session_id, body)
         return await self._to_cart(cart_id)
 
     async def update_cart_item(
@@ -348,7 +419,8 @@ class EngineStorefront(StorefrontBackend):
                 existing.id, quantity=min(max(1, quantity), self.max_quantity_per_item)
             )
 
-        await self.store.write(session.session_id, body)
+        async with self.cart_guard(cart_id):
+            await self.store.write(session.session_id, body)
         return await self._to_cart(cart_id)
 
     async def remove_from_cart(self, session: ShoppingSessionContext, product_id: str) -> Cart:
@@ -360,7 +432,8 @@ class EngineStorefront(StorefrontBackend):
                 return
             c.carts.remove_item(existing.id)
 
-        await self.store.write(session.session_id, body)
+        async with self.cart_guard(cart_id):
+            await self.store.write(session.session_id, body)
         return await self._to_cart(cart_id)
 
     # -- Customer context ---------------------------------------------------------

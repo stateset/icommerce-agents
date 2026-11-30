@@ -457,9 +457,11 @@ class StablecoinLedger:
         try:
             rows = connection.execute(
                 "SELECT * FROM icommerce_stablecoin_payments "
-                "WHERE store_id = ? AND state IN "
+                "WHERE store_id = ? AND (state IN "
                 "('settling', 'settled', 'checkout_committing', 'completed', "
                 "'reconciliation_required') "
+                # closed as settled but unfulfilled: still the operator's to refund
+                "OR (state = 'failed' AND transaction_hash IS NOT NULL)) "
                 "ORDER BY updated_at DESC LIMIT ?",
                 (store_id, limit),
             ).fetchall()
@@ -571,8 +573,8 @@ class StablecoinRefundLedger:
             ).fetchone()
             if payment is None:
                 raise PaymentNotFound(values["payment_id"])
-            if payment["state"] != "completed":
-                raise PaymentConflict("only a completed stablecoin payment can be refunded")
+            if not is_refundable(payment):
+                raise PaymentConflict(NOT_REFUNDABLE)
             existing = connection.execute(
                 "SELECT * FROM icommerce_stablecoin_refunds WHERE idempotency_key = ?",
                 (values["idempotency_key"],),
@@ -1045,8 +1047,8 @@ class StablecoinPayments:
         self, payment_id: str, store_id: str, amount: Decimal
     ) -> dict[str, Any]:
         payment = await self.get_for_operator(payment_id, store_id)
-        if payment["state"] != "completed":
-            raise PaymentConflict("only a completed stablecoin payment can be refunded")
+        if not is_refundable(payment):
+            raise PaymentConflict(NOT_REFUNDABLE)
         normalized = str(amount.quantize(Decimal("0.01")))
         amount_atomic = self.atomic_amount(normalized, int(payment["asset_decimals"]))
         if int(amount_atomic) > int(payment["amount_atomic"]):
@@ -1216,6 +1218,25 @@ class StablecoinPayments:
         )
 
 
+NOT_REFUNDABLE = (
+    "only a completed stablecoin payment, or a settled one closed as unfulfilled, can be refunded"
+)
+UNFULFILLED = "settlement recorded but the order was not fulfilled; refund due"
+
+
+def is_refundable(payment: Any) -> bool:
+    """Whether money this store received for ``payment`` may be sent back.
+
+    A completed payment, or one an operator closed as settled but unfulfilled. The
+    second is stored as ``failed`` -- it will never become an order -- and what
+    separates it from a payment that failed before any money moved is the recorded
+    settlement transaction.
+    """
+    return payment["state"] == "completed" or (
+        payment["state"] == "failed" and payment["transaction_hash"] is not None
+    )
+
+
 def public_payment(payment: dict[str, Any]) -> dict[str, Any]:
     """Return status and evidence without leaking addresses or facilitator payloads."""
     receipt = None
@@ -1235,6 +1256,7 @@ def public_payment(payment: dict[str, Any]) -> dict[str, Any]:
         "network": payment["network"],
         "expires_at": payment["expires_at"],
         "transaction_hash": payment["transaction_hash"],
+        "refundable": is_refundable(payment),
         "order_number": payment["order_number"],
         "receipt": receipt,
         "last_error": payment["last_error"],

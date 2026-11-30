@@ -57,7 +57,10 @@ export function StablecoinPayments({
 
   async function resolvePayment(
     payment: StablecoinPayment,
-    resolution: "confirmed_settled" | "confirmed_not_settled",
+    resolution:
+      | "confirmed_settled"
+      | "confirmed_not_settled"
+      | "settled_unfulfilled",
   ) {
     const note = notes[payment.payment_id]?.trim();
     if (!note || note.length < 8) {
@@ -190,10 +193,13 @@ export function StablecoinPayments({
           />
           <datalist id="completed-stablecoin-payments">
             {payments
-              .filter((payment) => payment.state === "completed")
+              .filter((payment) => payment.refundable)
               .map((payment) => (
                 <option key={payment.payment_id} value={payment.payment_id}>
-                  {payment.order_number ?? "Completed order"} — {payment.amount}{" "}
+                  {payment.order_number ??
+                    (payment.state === "completed"
+                      ? "Completed order"
+                      : "Unfulfilled payment")} — {payment.amount}{" "}
                   {payment.asset}
                 </option>
               ))}
@@ -290,6 +296,14 @@ export function StablecoinPayments({
               }
             >
               Confirm not settled
+            </button>
+            <button
+              type="button"
+              disabled={working === payment.payment_id}
+              title="The transfer settled but the order will not be placed. Closes the payment for good and makes it refundable."
+              onClick={() => void resolvePayment(payment, "settled_unfulfilled")}
+            >
+              Close unfulfilled for refund
             </button>
           </div>
         </div>

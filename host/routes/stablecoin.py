@@ -12,6 +12,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from engine_backend.stablecoins import (
+    UNFULFILLED,
     FacilitatorUncertain,
     PaymentConflict,
     PaymentNotFound,
@@ -57,6 +58,11 @@ def build_router(ctx: HostContext) -> APIRouter:
         snapshot = await _cart_payment_snapshot(session, cart_id)
         if not snapshot["items"] or snapshot["grand_total_exact"] is None:
             raise HTTPException(status_code=409, detail="cart is empty")
+        # Before any challenge is issued: nobody should be asked to pay for stock the
+        # store does not hold. Stock can still be taken between this quote and its
+        # settlement; the commit behind a settled payment checks again and parks the
+        # payment for operator reconciliation rather than oversell.
+        await ctx.require_stock(cart_id)
         customer = await store.call(lambda c: c.customers.get(binding.subject_id))
         shipping = request.shipping_address.model_dump(mode="json")
         try:
@@ -230,6 +236,22 @@ def build_router(ctx: HostContext) -> APIRouter:
                 raise ValueError(
                     "transaction_hash is required when confirming an unknown settlement"
                 )
+            if request.resolution == "settled_unfulfilled":
+                # The money arrived and there will be no order. Closing the payment is
+                # what makes it refundable, and it is final: nothing leaves `failed`,
+                # so a refund can never race a late checkout commit.
+                payment = await stablecoin_payments.transition(
+                    payment_id,
+                    payment["session_id"],
+                    {"reconciliation_required"},
+                    "failed",
+                    event="operator_closed_unfulfilled",
+                    event_detail=f"{operator.operator}: {request.note}",
+                    transaction_hash=transaction_hash.lower(),
+                    last_error=UNFULFILLED,
+                )
+                metrics.stablecoin_payment("reconcile", "settled_unfulfilled")
+                return public_payment(payment)
             payment = await stablecoin_payments.transition(
                 payment_id,
                 payment["session_id"],

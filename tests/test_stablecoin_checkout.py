@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import sqlite3
@@ -556,3 +557,262 @@ def test_manual_payment_reconciliation_requires_a_dedicated_permission(engine_db
     )
     assert response.status_code == 403
     assert response.json()["detail"] == "payment reconciliation access required"
+
+
+def test_a_cart_for_more_than_the_store_holds_is_not_quoted(engine_db):
+    """Refused before any payment challenge is issued: a shopper should not be able to
+    pay for stock the store does not have."""
+    facilitator = FakeFacilitator()
+    client = _client(engine_db, facilitator)
+    headers = {"X-Session-Id": client.post("/shopping/session").json()["session_id"]}
+    client.post(
+        "/shopping/cart/add", headers=headers, json={"product_id": "STOVE-TRAIL-1", "quantity": 1}
+    )
+
+    quote = client.post(
+        "/shopping/checkout/stablecoin/quote",
+        headers=headers,
+        json={"shipping_address": ADDRESS, "payer_address": PAYER},
+    )
+
+    assert quote.status_code == 409
+    assert quote.json()["detail"]["error_code"] == "cart.insufficient_stock"
+    assert facilitator.verify_calls == 0
+
+
+def _settle_after_the_stock_was_taken(engine_db, tmp_path, refund_provider=None):
+    """A shopper is quoted for one tent; someone else buys every tent; the shopper pays."""
+    from engine_backend.store import EngineStore
+
+    # Read from a throwaway copy of the same seeded template, so no second handle is
+    # open on the file the host is about to use.
+    peek = EngineStore(engine_db("peek.db"))
+    available = int(peek.commerce.inventory.get_stock("TENT-RIDGE-GRN").total_available)
+    assert 1 < available <= 24
+
+    facilitator = FakeFacilitator()
+    client = _client(engine_db, facilitator, refund_provider)
+    headers, quote, _ = _cart_and_quote(client)
+    with sqlite3.connect(tmp_path / "store.db") as connection:
+        orders_before = connection.execute("SELECT count(*) FROM orders").fetchone()[0]
+    # Everything left in stock is taken by someone else while the shopper is signing.
+    # The shopper's own cart holds one, so what is left to take is everything available.
+    other = {"X-Session-Id": client.post("/shopping/session").json()["session_id"]}
+    added = client.post(
+        "/shopping/cart/add",
+        headers=other,
+        json={"product_id": "TENT-RIDGE-GRN", "quantity": available},
+    )
+    assert added.status_code == 200
+    taken = client.post("/shopping/checkout", headers=other)
+    assert taken.status_code == 200, taken.text
+
+    response = client.post(
+        f"/shopping/checkout/stablecoin/{quote['paymentId']}",
+        headers={**headers, "PAYMENT-SIGNATURE": _signature(quote)},
+        json={"quote_digest": quote["quoteDigest"]},
+    )
+
+    return client, facilitator, headers, quote, response, orders_before
+
+
+def _payment_state(client: TestClient, merchant: dict[str, str], payment_id: str) -> str:
+    queue = client.get("/merchant/stablecoin-payments", headers=merchant).json()["payments"]
+    return next(item for item in queue if item["payment_id"] == payment_id)["state"]
+
+
+def _order_count(tmp_path) -> int:
+    with sqlite3.connect(tmp_path / "store.db") as connection:
+        return connection.execute("SELECT count(*) FROM orders").fetchone()[0]
+
+
+def test_a_settled_payment_whose_stock_was_taken_goes_to_the_operator_not_an_oversell(
+    engine_db, tmp_path
+):
+    """Stock can go between a quote and its settlement. The money has moved by then, so
+    the choice is an order the store cannot fill or a payment an operator must resolve;
+    this is the second."""
+    client, facilitator, _, quote, response, orders_before = _settle_after_the_stock_was_taken(
+        engine_db, tmp_path
+    )
+
+    assert response.status_code != 200
+    assert facilitator.settle_calls == 1
+    merchant = {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
+    assert _payment_state(client, merchant, quote["paymentId"]) == "reconciliation_required"
+    assert _order_count(tmp_path) == orders_before + 1  # the other shopper's order only
+
+
+def test_reconciliation_does_not_complete_a_cart_that_changed_after_it_was_paid_for(
+    engine_db, tmp_path
+):
+    """A parked payment still points at a live cart the shopper can edit. Reconciling it
+    must not turn a payment for one thing into an order for another."""
+    client, _, headers, quote, _, orders_before = _settle_after_the_stock_was_taken(
+        engine_db, tmp_path
+    )
+    # The shopper swaps the tent they paid for, which is gone, for one that is in stock.
+    # Removal has no HTTP route; it is the shopping agent's `remove_from_cart` tool.
+    context = client.app.state.context
+    session = context.bound_shopping_context(headers["X-Session-Id"])
+    asyncio.run(context.storefront.remove_from_cart(session, "TENT-RIDGE-GRN"))
+    swapped = client.post(
+        "/shopping/cart/add",
+        headers=headers,
+        json={"product_id": "TENT-RIDGE-TAN", "quantity": 1},
+    )
+    assert swapped.status_code == 200
+    assert [item["product_id"] for item in swapped.json()["items"]] == ["TENT-RIDGE-TAN"]
+
+    merchant = {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
+    reconciled = client.post(
+        f"/merchant/stablecoin-payments/{quote['paymentId']}/reconcile",
+        headers=merchant,
+        json={"resolution": "confirmed_settled", "note": "Verified against Base RPC."},
+    )
+
+    assert reconciled.status_code != 200
+    assert _payment_state(client, merchant, quote["paymentId"]) == "reconciliation_required"
+    assert _order_count(tmp_path) == orders_before + 1  # still only the other shopper's
+
+
+def test_a_parked_payment_whose_cart_is_unchanged_still_completes_on_reconciliation(engine_db):
+    """The paid-cart check must not refuse the cart it was quoted for: an earlier
+    attempt has already written the shipping address onto it."""
+    facilitator = FakeFacilitator()
+    client = _client(engine_db, facilitator)
+    headers, quote, _ = _cart_and_quote(client)
+    kernel = client.app.state.context.kernel
+    execute = kernel.execute
+
+    async def fail_once(*args, **kwargs):
+        kernel.execute = execute
+        raise RuntimeError("kernel unavailable")
+
+    kernel.execute = fail_once
+    failed = client.post(
+        f"/shopping/checkout/stablecoin/{quote['paymentId']}",
+        headers={**headers, "PAYMENT-SIGNATURE": _signature(quote)},
+        json={"quote_digest": quote["quoteDigest"]},
+    )
+    assert failed.status_code != 200
+    merchant = {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
+    assert _payment_state(client, merchant, quote["paymentId"]) == "reconciliation_required"
+
+    reconciled = client.post(
+        f"/merchant/stablecoin-payments/{quote['paymentId']}/reconcile",
+        headers=merchant,
+        json={"resolution": "confirmed_settled", "note": "Verified against Base RPC."},
+    )
+
+    assert reconciled.status_code == 200, reconciled.text
+    assert reconciled.json()["state"] == "completed"
+    assert facilitator.settle_calls == 1
+
+
+def _refund(client, merchant, payment_id, amount, key):
+    preview = client.post(
+        "/merchant/stablecoin-refunds/preview",
+        headers=merchant,
+        json={"payment_id": payment_id, "amount": amount},
+    )
+    if preview.status_code != 200:
+        return preview
+    return client.post(
+        "/merchant/stablecoin-refunds",
+        headers=merchant,
+        json={
+            "payment_id": payment_id,
+            "amount": amount,
+            "proposal_digest": preview.json()["proposal_digest"],
+            "idempotency_key": key,
+        },
+    )
+
+
+def test_a_settled_payment_that_cannot_be_filled_is_closed_and_refunded(engine_db, tmp_path):
+    """Money moved, the stock is gone and is not coming back. The operator has to be able
+    to end it: close the payment so it can never become an order, and send the money back."""
+    provider = FakeRefundProvider()
+    client, _, _, quote, _, orders_before = _settle_after_the_stock_was_taken(
+        engine_db, tmp_path, provider
+    )
+    payment_id = quote["paymentId"]
+    merchant = {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
+
+    # While it is still waiting on the operator it might yet become an order: no refund.
+    assert _refund(client, merchant, payment_id, "219.00", "early").status_code == 409
+
+    closed = client.post(
+        f"/merchant/stablecoin-payments/{payment_id}/reconcile",
+        headers=merchant,
+        json={"resolution": "settled_unfulfilled", "note": "Stock gone; refunding in full."},
+    )
+    assert closed.status_code == 200, closed.text
+    assert closed.json()["state"] == "failed"
+    assert closed.json()["transaction_hash"]
+    assert closed.json()["refundable"] is True
+    assert closed.json()["order_number"] is None
+
+    refunded = _refund(client, merchant, payment_id, "219.00", "unfulfilled-1")
+    assert refunded.status_code == 200, refunded.text
+    assert refunded.json()["state"] == "completed"
+    assert provider.calls[0][0]["to"] == PAYER
+    assert len(provider.calls) == 1
+
+    # Closed is final: it cannot be reopened into an order, and it cannot be paid twice.
+    reopened = client.post(
+        f"/merchant/stablecoin-payments/{payment_id}/reconcile",
+        headers=merchant,
+        json={"resolution": "confirmed_settled", "note": "Trying to complete it anyway."},
+    )
+    assert reopened.status_code == 409
+    assert _refund(client, merchant, payment_id, "219.00", "unfulfilled-2").status_code == 409
+    assert _order_count(tmp_path) == orders_before + 1  # only the other shopper's order
+    # The operator can still see it, with the settlement that makes it refundable.
+    listed = client.get("/merchant/stablecoin-payments", headers=merchant).json()["payments"]
+    assert payment_id in {item["payment_id"] for item in listed}
+
+
+def test_a_payment_that_never_settled_is_not_refundable(engine_db):
+    """`failed` covers both "no money moved" and "moved but unfulfilled"; only a recorded
+    settlement transaction separates them, and only that one may be refunded."""
+    provider = FakeRefundProvider()
+    client = _client(engine_db, FakeFacilitator(), provider)
+    headers, quote, _ = _cart_and_quote(client)
+    added = client.post(
+        "/shopping/cart/add", headers=headers, json={"product_id": "TENT-RIDGE-TAN"}
+    )
+    assert added.status_code == 200
+    changed = client.post(
+        f"/shopping/checkout/stablecoin/{quote['paymentId']}",
+        headers={**headers, "PAYMENT-SIGNATURE": _signature(quote)},
+        json={"quote_digest": quote["quoteDigest"]},
+    )
+    assert changed.status_code == 409  # cart changed after quote: failed before settling
+    merchant = {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
+
+    refused = _refund(client, merchant, quote["paymentId"], "219.00", "never-settled")
+
+    assert refused.status_code == 409
+    assert provider.calls == []
+
+
+def test_an_unknown_settlement_cannot_be_closed_as_unfulfilled_without_a_transaction(engine_db):
+    client = _client(engine_db, FakeFacilitator(settle_uncertain=True), FakeRefundProvider())
+    headers, quote, _ = _cart_and_quote(client)
+    uncertain = client.post(
+        f"/shopping/checkout/stablecoin/{quote['paymentId']}",
+        headers={**headers, "PAYMENT-SIGNATURE": _signature(quote)},
+        json={"quote_digest": quote["quoteDigest"]},
+    )
+    assert uncertain.status_code == 202
+    merchant = {"X-Session-Id": client.post("/merchant/session").json()["session_id"]}
+
+    closed = client.post(
+        f"/merchant/stablecoin-payments/{quote['paymentId']}/reconcile",
+        headers=merchant,
+        json={"resolution": "settled_unfulfilled", "note": "No evidence of settlement."},
+    )
+
+    assert closed.status_code == 422
