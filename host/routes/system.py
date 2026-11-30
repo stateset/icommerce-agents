@@ -8,6 +8,8 @@ import secrets
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
+from engine_backend.store_file import brand_name
+
 from ..context import HostContext
 
 logger = logging.getLogger(__name__)
@@ -68,6 +70,8 @@ def build_router(ctx: HostContext) -> APIRouter:
                 else "disabled"
             ),
             "direct_checkout": "available" if authenticator.config.mode == "demo" else "disabled",
+            # What the web apps title themselves with: the store file's brand, or ACME's.
+            "brand_name": brand_name(),
         }
 
     return router

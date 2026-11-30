@@ -14,6 +14,12 @@ from stateset_embedded import (
 
 from engine_backend import money
 from engine_backend.catalog import MERCHANDISING_TYPE, Merchandising, ensure_types
+from engine_backend.content import seed_content
+from engine_backend.store_file import (
+    DEMO_SHOPPER_EMAIL,
+    StoreFile,
+    configured_store_file,
+)
 
 
 def _price(value: str | int | float | Decimal) -> float:
@@ -234,10 +240,54 @@ _CATALOG: list[dict[str, Any]] = [
 ]
 
 
-def seed_store(commerce: Commerce) -> None:
-    """Idempotent: returns immediately when the catalog is already present."""
+def _seed_from_file(commerce: Commerce, store_file: StoreFile) -> None:
+    for entry in store_file.products:
+        product = commerce.products.create(
+            name=entry.name,
+            description=entry.description,
+            variants=[
+                CreateProductVariantInput(sku=v.sku, price=_price(v.price), name=v.name)
+                for v in entry.variants
+            ],
+        )
+        commerce.custom_objects.create_object(
+            type_handle=MERCHANDISING_TYPE,
+            values_json=json.dumps({"payload": entry.merch.model_dump()}),
+            owner_type="product",
+            owner_id=product.id,
+        )
+        for variant in entry.variants:
+            commerce.inventory.create_item(
+                sku=variant.sku,
+                name=f"{entry.name} ({variant.name})",
+                initial_quantity=float(variant.stock),
+                reorder_point=5.0,
+            )
+    customers = {customer.email: customer for customer in store_file.customers}
+    if DEMO_SHOPPER_EMAIL not in customers:
+        commerce.customers.create(email=DEMO_SHOPPER_EMAIL, first_name="Demo", last_name="Shopper")
+    for customer in customers.values():
+        commerce.customers.create(
+            email=customer.email, first_name=customer.first_name, last_name=customer.last_name
+        )
+
+
+def seed_store(commerce: Commerce, store_file: StoreFile | None = None) -> None:
+    """Idempotent: returns immediately when the catalog is already present.
+
+    A new database gets ``store_file`` (by default the one ``ICOMMERCE_STORE_FILE``
+    names) when there is one, and the fictional ACME Supply store when there is not.
+    """
+    if store_file is None:
+        store_file = configured_store_file()
     ensure_types(commerce)
+    # Policies are seeded on their own check, so a database created before they were
+    # part of seeding still gets them.
+    seed_content(commerce, store_file.policies if store_file else None)
     if commerce.products.count() > 0:
+        return
+    if store_file is not None:
+        _seed_from_file(commerce, store_file)
         return
 
     for entry in _CATALOG:

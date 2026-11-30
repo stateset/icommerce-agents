@@ -90,3 +90,12 @@ def test_web_ports_are_not_checked_when_the_web_apps_are_not_started():
 def test_a_port_that_is_not_a_port_is_refused(value):
     with pytest.raises(SystemExit):
         run_demo.plan(["--host-port", value], {})
+
+
+def test_the_tour_is_skipped_for_a_custom_store():
+    """The tour is scripted against the ACME catalog's SKUs and seeded orders."""
+    plan = run_demo.plan(["--tour"], {"ICOMMERCE_STORE_FILE": "/somewhere/store.json"})
+
+    assert plan.tour is False
+    assert "ICOMMERCE_STORE_FILE" in plan.notes[0]
+    assert run_demo.plan(["--tour"], {}).tour is True

@@ -77,6 +77,7 @@ class DemoPlan:
     portal_port: int
     host_env: dict[str, str]
     web_env: dict[str, str]
+    notes: tuple[str, ...] = ()
 
     @property
     def base_url(self) -> str:
@@ -128,15 +129,22 @@ def plan(argv: Sequence[str] | None, environ: Mapping[str, str]) -> DemoPlan:
     web_env: dict[str, str] = {}
     if "ICOMMERCE_API_URL" not in environ:
         web_env["ICOMMERCE_API_URL"] = f"http://127.0.0.1:{args.host_port}"
+    notes = []
+    tour = args.tour
+    if tour and environ.get("ICOMMERCE_STORE_FILE", "").strip():
+        # The tour buys and reprices ACME's SKUs; against another catalog it only fails.
+        tour = False
+        notes.append("skipping --tour: it is scripted for the ACME store, not ICOMMERCE_STORE_FILE")
     return DemoPlan(
         web=args.web,
-        tour=args.tour,
+        tour=tour,
         db=args.db,
         host_port=args.host_port,
         storefront_port=args.storefront_port,
         portal_port=args.portal_port,
         host_env=host_env,
         web_env=web_env,
+        notes=tuple(notes),
     )
 
 
@@ -167,6 +175,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"error: {problem}", file=sys.stderr)
         return 2
     configure_logging()
+    for note in demo.notes:
+        print(f"note: {note}", flush=True)
 
     Path(demo.db).parent.mkdir(parents=True, exist_ok=True)
 

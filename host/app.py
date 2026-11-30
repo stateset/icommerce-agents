@@ -44,6 +44,7 @@ from engine_backend.stablecoins import (
     StablecoinPayments,
 )
 from engine_backend.store import EngineStore
+from engine_backend.store_file import configured_store_file
 from engine_backend.storefront import EngineStorefront
 
 from .anthropic_client import build_anthropic_client
@@ -77,9 +78,11 @@ def create_app(
     stablecoin_config = stablecoin_config or StablecoinConfig.from_env()
     stablecoin_config.validate()
 
+    # Read before the store is opened, so a bad store file leaves no database behind.
+    store_file = configured_store_file()
     store = EngineStore(db_path)
     store.cleanup_expired_sessions()
-    seed_store(store.commerce)
+    seed_store(store.commerce, store_file)
 
     storefront = EngineStorefront(store)
     kernel = KernelClient(

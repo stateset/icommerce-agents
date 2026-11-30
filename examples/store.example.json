@@ -1,0 +1,66 @@
+{
+  "brand_name": "Juniper Coffee Roasters",
+  "products": [
+    {
+      "name": "Ethiopia Guji Natural",
+      "description": "A fruit-forward single-origin coffee, roasted light.",
+      "variants": [
+        { "sku": "GUJI-250G", "name": "250 g", "price": "18.50", "stock": 40 },
+        { "sku": "GUJI-1KG", "name": "1 kg", "price": "62.00", "stock": 6 }
+      ],
+      "merch": {
+        "brand": "Juniper",
+        "category": "coffee",
+        "rating": 4.8,
+        "review_count": 131,
+        "review_highlights": ["Blueberry and jasmine, exactly as described."],
+        "unit_cost": 9.25,
+        "option_names": ["size"],
+        "variant_options": {
+          "GUJI-250G": { "size": "250 g" },
+          "GUJI-1KG": { "size": "1 kg" }
+        },
+        "attributes": { "roast": "light", "process": "natural" },
+        "long_description": "Grown at 2,100 m in the Guji zone and dried on raised beds."
+      }
+    },
+    {
+      "name": "House Espresso Blend",
+      "description": "A chocolate-heavy blend built for milk drinks.",
+      "variants": [
+        { "sku": "ESPRESSO-250G", "name": "250 g", "price": "15.00", "stock": 80 }
+      ],
+      "merch": {
+        "brand": "Juniper",
+        "category": "coffee",
+        "unit_cost": 6.4,
+        "attributes": { "roast": "medium-dark" }
+      }
+    },
+    {
+      "name": "Pour-Over Dripper",
+      "description": "A ceramic cone dripper for one or two cups.",
+      "variants": [
+        { "sku": "DRIPPER-WHT", "name": "White", "price": "28.00", "stock": 0 }
+      ],
+      "merch": { "brand": "Juniper", "category": "brewing", "unit_cost": 11.0 }
+    }
+  ],
+  "policies": [
+    {
+      "policy_id": "returns",
+      "title": "Returns",
+      "category": "returns",
+      "body": "Unopened coffee can be returned within 14 days of delivery for a full refund. Brewing equipment can be returned unused within 30 days. Opened coffee cannot be returned, but tell us if a bag arrived stale and we will replace it."
+    },
+    {
+      "policy_id": "shipping",
+      "title": "Shipping",
+      "category": "shipping",
+      "body": "Orders are roasted on Mondays and Thursdays and ship the following day. Standard shipping takes three to five business days."
+    }
+  ],
+  "customers": [
+    { "email": "sam@example.invalid", "first_name": "Sam", "last_name": "Okafor" }
+  ]
+}

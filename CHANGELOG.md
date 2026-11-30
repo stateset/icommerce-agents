@@ -5,6 +5,20 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+### Added
+
+- `ICOMMERCE_STORE_FILE`: one JSON file of products, stock, policies, customers and a
+  brand name seeds a new database in place of the fictional ACME Supply store. It is
+  validated before a database is opened. Both agents speak for its brand, and the web
+  apps take their heading from the new `brand_name` in `GET /capabilities`.
+  `docs/make-it-yours.md` is the guide and `examples/store.example.json` a complete file.
+
+### Fixed
+
+- The host seeds the store's policies. `seed_content` was only ever called from tests,
+  so in a running host the shopping agent's `search_policies` and `get_disclosure`
+  returned nothing. Existing databases get them on next start.
+
 ## [0.12.0] - 2026-11-30
 
 ### Fixed

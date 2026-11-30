@@ -58,6 +58,7 @@ from engine_backend.listings import (
 )
 from engine_backend.search import search as engine_search
 from engine_backend.store import EngineStore, MerchantOperationBusy
+from engine_backend.store_file import brand_name
 
 
 class EngineMerchant(MerchantBackend):
@@ -381,7 +382,7 @@ class EngineMerchant(MerchantBackend):
     async def get_merchant_context(self, session: MerchantSessionContext) -> dict[str, Any] | None:
         note = "Campaigns are not managed by the engine; no channel spend or revenue is available."
         return {
-            "store_name": "ACME Supply",
+            "store_name": brand_name(),
             "reporting_period": "current",
             "limitations": [DataLimitation(source="campaigns", note=note)],
         }
