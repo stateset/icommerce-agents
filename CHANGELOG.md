@@ -5,6 +5,22 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-11-30
+
+### Security
+
+- The web packages require `next` 16.4.6 or later. The lockfile already installed it,
+  but the manifests allowed 16.3.0, which several critical advisories cover.
+- `undici` (a test-only dependency of jsdom) moves to 8.14.0, past its open advisories.
+
+### Changed
+
+- Development tools: mypy 2, TypeScript 7, jsdom 30, and raised minimums for
+  pytest-asyncio, pytest-xdist and ruff.
+- GitHub Actions pins: setup-node 7.1.0, CodeQL 4.38.3, upload-artifact 7.0.2,
+  attest-build-provenance 4.2.2. These have not run: Actions could not start jobs
+  when they were merged.
+
 ## [0.15.0] - 2026-11-30
 
 ### Added
@@ -292,7 +308,8 @@ the authoritative commit-level record; notable operator-visible changes are list
 - Authenticated same-origin web BFFs, Prometheus metrics, online backups, and hardened
   production configuration validation.
 
-[Unreleased]: https://github.com/stateset/icommerce-agents/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/stateset/icommerce-agents/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/stateset/icommerce-agents/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/stateset/icommerce-agents/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/stateset/icommerce-agents/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/stateset/icommerce-agents/compare/v0.12.0...v0.13.0
