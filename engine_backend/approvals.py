@@ -130,6 +130,40 @@ class ApprovalLedger:
         finally:
             connection.close()
 
+    def revoke(self, change_id: str, approved_by: str) -> bool:
+        """Withdraw an approval that has not been used. Only ``approved_by``'s own, and
+        only while nothing has claimed it; returns whether one was withdrawn."""
+        now = self._store._now()
+        connection = self._store._control_connection()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT proposal_digest FROM icommerce_agent_approvals "
+                "WHERE change_id = ? AND approved_by = ? AND state IN ('approved', 'failed')",
+                (change_id, approved_by),
+            ).fetchone()
+            if row is None:
+                connection.rollback()
+                return False
+            connection.execute(
+                "DELETE FROM icommerce_agent_approvals WHERE change_id = ?", (change_id,)
+            )
+            self._insert_approval_event(
+                connection,
+                change_id=change_id,
+                event="revoked",
+                operator=approved_by,
+                occurred_at=now,
+                proposal_digest=row["proposal_digest"],
+            )
+            connection.commit()
+            return True
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     def claim(
         self,
         change_id: str,

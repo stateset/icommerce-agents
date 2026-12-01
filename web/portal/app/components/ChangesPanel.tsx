@@ -9,6 +9,7 @@ import {
 } from "../../lib/api";
 import type { ReconciliationDetail, StagedChange } from "../../lib/types";
 import { Evidence } from "./Evidence";
+import { Autopilot } from "./Autopilot";
 import { CardPayments } from "./CardPayments";
 import { StablecoinPayments } from "./StablecoinPayments";
 
@@ -144,6 +145,7 @@ export function ChangesPanel({
         sessionId={sessionId}
       />
       <CardPayments enabled={cardAvailable} sessionId={sessionId} />
+      <Autopilot sessionId={sessionId} />
       {list.length === 0 ? (
         <div className="changes-empty">
           Nothing staged yet. Ask the assistant to draft a price change, a

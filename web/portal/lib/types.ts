@@ -135,3 +135,32 @@ export interface CardPayment {
   retryable: boolean;
   last_error: string | null;
 }
+
+/** One thing the autopilot decided about a change it staged, and why. */
+export interface AutopilotDecision {
+  decision_id: number;
+  change_id: string;
+  kind: string;
+  decision: string;
+  reason: string;
+  decided_at: string;
+}
+
+/** The autopilot as the operator sees it. `GET /merchant/autopilot`. */
+export interface AutopilotStatus {
+  enabled: boolean;
+  paused: boolean;
+  paused_reason: string | null;
+  paused_by: string | null;
+  policy_digest: string | null;
+  last_run: { run_id: string; at: string; note: string } | null;
+  decisions: AutopilotDecision[];
+}
+
+/** What one run did. `POST /merchant/autopilot/run`. */
+export interface AutopilotRun {
+  run_id: string;
+  status: string;
+  agent: string;
+  note: string;
+}

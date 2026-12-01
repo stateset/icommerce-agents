@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 
-CONTROL_SCHEMA_VERSION = 3
+CONTROL_SCHEMA_VERSION = 4
 
 
 def upgrade_control_schema(connection: sqlite3.Connection, now: str) -> None:
@@ -431,4 +431,51 @@ def upgrade_control_schema(connection: sqlite3.Connection, now: str) -> None:
             "INSERT INTO icommerce_agent_schema_migrations "
             "(version, name, applied_at) VALUES (?, ?, ?)",
             (3, "card-payment-ledger", now),
+        )
+    if installed_version < 4:
+        # What the autopilot decided about each change it staged, and why
+        # (`engine_backend/autopilot.py`). Append-only.
+        connection.execute(
+            """
+            CREATE TABLE icommerce_autopilot_decisions (
+                decision_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                store_id TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                change_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                decision TEXT NOT NULL CHECK (decision IN ('applied', 'held', 'failed')),
+                reason TEXT NOT NULL,
+                policy_digest TEXT NOT NULL,
+                decided_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX idx_autopilot_decisions_store "
+            "ON icommerce_autopilot_decisions(store_id, decided_at)"
+        )
+        connection.execute(
+            "CREATE INDEX idx_autopilot_decisions_change "
+            "ON icommerce_autopilot_decisions(change_id, decision_id)"
+        )
+        # One row per store: the pause switch, which must survive a restart, and a
+        # note of the last run.
+        connection.execute(
+            """
+            CREATE TABLE icommerce_autopilot_state (
+                store_id TEXT PRIMARY KEY,
+                paused INTEGER NOT NULL DEFAULT 0,
+                paused_reason TEXT,
+                paused_by TEXT,
+                updated_at TEXT NOT NULL,
+                last_run_id TEXT,
+                last_run_at TEXT,
+                last_run_note TEXT
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO icommerce_agent_schema_migrations "
+            "(version, name, applied_at) VALUES (?, ?, ?)",
+            (4, "autopilot-ledger", now),
         )

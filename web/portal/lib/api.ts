@@ -8,6 +8,8 @@ import {
 } from "icommerce-shared";
 import type { ControlResult } from "icommerce-shared";
 import type {
+  AutopilotRun,
+  AutopilotStatus,
   CardPayment,
   ReconciliationAssessment,
   ReconciliationDetail,
@@ -204,4 +206,27 @@ export async function retryCardPayment(
     `/card-payments/${encodeURIComponent(paymentId)}/retry`,
     { method: "POST", headers: api.headers(true) },
   );
+}
+
+/** The autopilot's state and recent decisions, or `null` when this deployment has no
+ * autopilot (the host answers 404 without a policy file). */
+export async function fetchAutopilot(): Promise<AutopilotStatus | null> {
+  return api.get<AutopilotStatus>("/autopilot");
+}
+
+function autopilotAction<T>(action: string): Promise<ControlResult<T>> {
+  return controlRequest<T>(`/autopilot/${action}`, { method: "POST", headers: api.headers(true) });
+}
+
+/** One run now. Only changes inside the brand's policy are applied. */
+export function runAutopilot(): Promise<ControlResult<AutopilotRun>> {
+  return autopilotAction<AutopilotRun>("run");
+}
+
+export function pauseAutopilot(): Promise<ControlResult<AutopilotStatus>> {
+  return autopilotAction<AutopilotStatus>("pause");
+}
+
+export function resumeAutopilot(): Promise<ControlResult<AutopilotStatus>> {
+  return autopilotAction<AutopilotStatus>("resume");
 }

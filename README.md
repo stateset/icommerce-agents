@@ -78,6 +78,14 @@ ICOMMERCE_STORE_FILE=examples/store.example.json python scripts/run_demo.py --we
 
 [Make it yours](docs/make-it-yours.md) covers the file format and what it does not change.
 
+### Running unattended
+
+By default every change the merchant agent proposes waits for a person. To let the brand
+run by itself, write a policy saying what the agent may do alone and start the host with
+`ICOMMERCE_AUTOPILOT_FILE` pointing at it. The agent then runs on a schedule, changes
+inside the policy are applied, and everything else still waits for a person.
+[`docs/autopilot.md`](docs/autopilot.md) has the policy keys and what is never automatic.
+
 ## What this reference implementation proves
 
 The same operator approval and apply pipeline can produce two materially different
@@ -373,6 +381,7 @@ explains exactly what green CI proves—and what it does not.
 - [MCP deployment](docs/mcp.md)
 - [Stablecoin checkout](docs/stablecoin-checkout.md)
 - [Card checkout](docs/card-checkout.md)
+- [Autopilot: running unattended](docs/autopilot.md)
 - [Testing scope and live eval record](docs/testing.md)
 - [Workflow design](.github/workflows/README.md)
 

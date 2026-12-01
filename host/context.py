@@ -9,6 +9,7 @@ that both the direct and the stablecoin checkout share.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -44,6 +45,7 @@ from engine_backend.store import EngineStore
 from engine_backend.storefront import EngineStorefront, InventoryCommitBusy
 
 from .auth import Authenticator, Identity
+from .autopilot import Autopilot
 from .metrics import HostMetrics
 from .response_policy import TurnResponsePolicy, replace_latest_assistant_text
 from .sessions import ChatTurnBusy, ClaimedChat, SessionRegistry
@@ -73,6 +75,9 @@ class HostContext:
     shopping_sessions: SessionRegistry[ShoppingSessionState]
     merchant_sessions: SessionRegistry[MerchantSessionState]
     metrics: HostMetrics
+    autopilot: Autopilot
+    # The schedule's task while the host is up; ``None`` when runs are on demand only.
+    autopilot_task: asyncio.Task[None] | None = None
 
     # -- Bindings -----------------------------------------------------------------
 
@@ -106,6 +111,15 @@ class HostContext:
             role="merchant_admin", scope="payments:reconcile"
         ):
             raise HTTPException(status_code=403, detail="payment reconciliation access required")
+
+    def require_autopilot_operator(self, request: Request) -> None:
+        if self.authenticator.config.mode == "demo":
+            return
+        identity: Identity | None = request.state.identity
+        if identity is None or not identity.permits(
+            role="merchant_admin", scope="autopilot:manage"
+        ):
+            raise HTTPException(status_code=403, detail="autopilot management access required")
 
     def require_refund_operator(self, request: Request) -> None:
         if self.authenticator.config.mode == "demo":

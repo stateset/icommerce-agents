@@ -569,7 +569,9 @@ def test_the_control_schema_upgrades_version_two_with_the_card_ledger(tmp_path):
     connection = sqlite3.connect(db_path)
     connection.execute("DROP TABLE icommerce_card_payments")
     connection.execute("DROP TABLE icommerce_card_payment_events")
-    connection.execute("DELETE FROM icommerce_agent_schema_migrations WHERE version = 3")
+    connection.execute("DROP TABLE icommerce_autopilot_decisions")
+    connection.execute("DROP TABLE icommerce_autopilot_state")
+    connection.execute("DELETE FROM icommerce_agent_schema_migrations WHERE version >= 3")
     connection.commit()
     connection.close()
 
@@ -586,7 +588,7 @@ def test_the_control_schema_upgrades_version_two_with_the_card_ledger(tmp_path):
         )
     }
     connection.close()
-    assert version == 3
+    assert version == 4
     assert tables == {"icommerce_card_payments", "icommerce_card_payment_events"}
 
 

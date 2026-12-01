@@ -76,6 +76,12 @@ def build_router(ctx: HostContext) -> APIRouter:
                 raise HTTPException(
                     status_code=403, detail="token is not authorized for this store"
                 )
+            if identity.subject.lower().startswith("service:"):
+                # The autopilot applies what `service:autopilot` staged; no person or
+                # token may act under a service name.
+                raise HTTPException(
+                    status_code=403, detail="'service:' subjects are reserved for the host"
+                )
             operator = identity.subject
         else:
             operator = _OPERATOR_ID

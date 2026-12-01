@@ -16,6 +16,7 @@ class HostMetrics:
         self._kernel_commands: Counter[tuple[str, str]] = Counter()
         self._stablecoin_payments: Counter[tuple[str, str]] = Counter()
         self._card_payments: Counter[tuple[str, str]] = Counter()
+        self._autopilot: Counter[str] = Counter()
         self._duration_buckets: Counter[tuple[str, str, float]] = Counter()
         self._duration_count: Counter[tuple[str, str]] = Counter()
         self._duration_sum: defaultdict[tuple[str, str], float] = defaultdict(float)
@@ -46,8 +47,13 @@ class HostMetrics:
         with self._lock:
             self._card_payments[(action, outcome)] += 1
 
+    def autopilot(self, decision: str) -> None:
+        with self._lock:
+            self._autopilot[decision] += 1
+
     def render(self) -> str:
         with self._lock:
+            autopilot = dict(self._autopilot)
             requests = dict(self._requests)
             rewrites = dict(self._policy_rewrites)
             commands = dict(self._kernel_commands)
@@ -130,6 +136,14 @@ class HostMetrics:
             lines.append(
                 f'icommerce_card_payments_total{{action="{action}",outcome="{outcome}"}} {count}'
             )
+        lines.extend(
+            [
+                "# HELP icommerce_autopilot_decisions_total Autopilot decisions on its changes.",
+                "# TYPE icommerce_autopilot_decisions_total counter",
+            ]
+        )
+        for decision, count in sorted(autopilot.items()):
+            lines.append(f'icommerce_autopilot_decisions_total{{decision="{decision}"}} {count}')
         return "\n".join(lines) + "\n"
 
 

@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "brief": "Review stock and pricing. Restock anything under two weeks of cover.",
+  "interval_minutes": 60,
+  "daily_limit": 20,
+  "max_open_changes": 10,
+  "rules": {
+    "inventory_action": {"max_units": 100},
+    "price_update": {"max_change_pct": 10, "allow_increase": false},
+    "listing_update": {"fields": ["description", "image_url"]}
+  }
+}
