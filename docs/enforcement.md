@@ -224,7 +224,8 @@ never holds an approved change id, and a fixed check in `engine_backend/autopilo
 makes the decision; the approval and the apply then go through the same
 `EngineMerchant.approve` and `apply_change` as an operator's, as `service:autopilot`.
 Promotions, campaigns, status changes, money and every change a person staged are
-outside it. Without the file nothing here changes. `docs/autopilot.md`.
+outside it, each product is changed at most once a day per kind of change, and a token
+cannot open a session under a `service:` subject. Without the file nothing here changes. `docs/autopilot.md`.
 
 The operator surface must echo the SHA-256 digest displayed with the reviewed diff; the
 host rejects a mismatch. The backend then binds that digest and the approving operator in the durable

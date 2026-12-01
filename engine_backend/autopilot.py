@@ -304,6 +304,15 @@ class AutopilotLedger:
         )
         return int(rows[0]["applied"])
 
+    def applied_change_ids_since(self, seconds: int) -> list[str]:
+        since = (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+        rows = self._rows(
+            "SELECT change_id FROM icommerce_autopilot_decisions "
+            "WHERE store_id = ? AND decision = 'applied' AND decided_at > ?",
+            (self.store.store_id, since),
+        )
+        return [str(row["change_id"]) for row in rows]
+
     def decided(self, change_id: str) -> list[dict[str, Any]]:
         return self._rows(
             "SELECT * FROM icommerce_autopilot_decisions WHERE store_id = ? AND change_id = ? "

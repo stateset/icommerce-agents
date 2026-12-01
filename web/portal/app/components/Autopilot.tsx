@@ -63,7 +63,7 @@ export function Autopilot({ sessionId }: { sessionId: string | null }) {
           <button
             type="button"
             disabled={working}
-            title="Stops the autopilot applying or proposing anything until someone resumes it."
+            title="Nothing more is applied or proposed until someone resumes it. A change being written this instant completes."
             onClick={() => void act(pauseAutopilot)}
           >
             Pause

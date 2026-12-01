@@ -200,3 +200,15 @@ def test_the_decisions_are_counted_in_the_metrics(engine_db):
     rendered = client.app.state.context.metrics.render()
 
     assert 'icommerce_autopilot_decisions_total{decision="applied"} 1' in rendered
+
+
+def test_nobody_can_sign_in_as_the_autopilot(engine_db):
+    """The autopilot applies what `service:autopilot` staged, so no token may open a
+    merchant session under a `service:` name."""
+    client = _client(engine_db, auth_config=_config())
+    token = _bearer(_token(subject="service:autopilot", store_id="store:acme", roles=["merchant"]))
+
+    refused = client.post("/merchant/session", headers=token)
+
+    assert refused.status_code == 403
+    assert "reserved" in refused.json()["detail"]

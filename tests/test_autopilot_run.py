@@ -365,3 +365,121 @@ async def test_a_price_cut_inside_the_policy_is_applied(store, kernel):
     result = await autopilot.run_once()
 
     assert [d["decision"] for d in result.decisions] == ["applied"], result.decisions
+
+
+# -- Found in the final review -----------------------------------------------------------
+
+
+def _age_decisions(store) -> None:
+    connection = store._control_connection()
+    with connection:
+        connection.execute(
+            "UPDATE icommerce_autopilot_decisions SET decided_at = '2020-01-01T00:00:00+00:00'"
+        )
+    connection.close()
+
+
+async def test_one_product_is_changed_at_most_once_a_day_however_the_agent_splits_it(store, kernel):
+    """Twenty restocks of 100 units are a restock of 2000: the per-change limit must
+    bound what happens to one product, not what one proposal says."""
+
+    async def three(backend, session):
+        for _ in range(3):
+            await _restock(backend, session, units=100)
+
+    autopilot, merchant, _ = _autopilot(store, kernel, work=three)
+    before = _stock(store)
+
+    first = await autopilot.run_once()
+
+    assert sorted(d["decision"] for d in first.decisions) == ["applied", "held", "held"]
+    assert _stock(store) == before + 100
+    held = [d for d in first.decisions if d["decision"] == "held"]
+    assert all("already changed" in d["reason"] and SKU in d["reason"] for d in held)
+    # The next run neither applies them nor records them again.
+    later = Autopilot(store, merchant, _policy(), None, HostMetrics())
+    assert (await later.run_once()).decisions == []
+    assert _stock(store) == before + 100
+    # A day on, one more goes through, and only one.
+    _age_decisions(store)
+    assert [d["decision"] for d in (await later.run_once()).decisions] == ["applied"]
+    assert _stock(store) == before + 200
+
+
+async def test_a_price_cannot_be_walked_down_run_after_run(store, kernel):
+    def price() -> float:
+        return float(store.commerce.products.get_variant_by_sku(SKU).price)
+
+    async def cut(backend, session):
+        item = PriceUpdateItem(listing_id=SKU, new_price=round(price() * 0.92, 2))
+        await backend.stage_price_update(session, [item])
+
+    autopilot, _, _ = _autopilot(store, kernel, work=cut)
+    start = price()
+
+    first = await autopilot.run_once()
+    after_first = price()
+    second = await autopilot.run_once()
+
+    assert [d["decision"] for d in first.decisions] == ["applied"]
+    assert after_first < start
+    assert [d["decision"] for d in second.decisions] == ["held"]
+    assert price() == after_first
+
+
+async def test_a_pause_pressed_while_the_agent_is_working_stops_the_run_applying(store, kernel):
+    autopilot, _, _ = _autopilot(store, kernel)
+
+    async def pause_meanwhile(backend, session):
+        await _restock(backend, session)
+        autopilot.pause(PERSON, "stop")
+
+    autopilot.agent_factory = lambda backend: StubAgent(backend, pause_meanwhile)
+    before = _stock(store)
+
+    result = await autopilot.run_once()
+
+    assert result.decisions == [] and _stock(store) == before
+    assert "paused" in result.note
+
+
+async def test_a_refused_apply_does_not_leave_an_approval_behind(store, kernel, monkeypatch):
+    autopilot, merchant, _ = _autopilot(store, kernel, work=_restock)
+
+    async def refuse(session, change_id):
+        raise ChangeNotApplicable("target is already being changed by another apply")
+
+    monkeypatch.setattr(merchant, "apply_change", refuse)
+
+    result = await autopilot.run_once()
+
+    change_id = result.decisions[0]["change_id"]
+    assert change_id not in store.approvals.approved_ids()
+    assert store.approvals.record_for(change_id) is None
+
+
+async def test_an_agent_turn_that_never_ends_is_cut_off(store, kernel):
+    async def hang(backend, session):
+        await _restock(backend, session)
+        await asyncio.Event().wait()
+
+    autopilot, _, _ = _autopilot(store, kernel, work=hang, agent_timeout_seconds=0.2)
+
+    result = await asyncio.wait_for(autopilot.run_once(), timeout=20)
+
+    assert result.agent == "failed" and "timed out" in result.note
+    assert [d["decision"] for d in result.decisions] == ["applied"]
+    assert (await autopilot.run_once()).status == "ran", "the next run is not blocked"
+
+
+async def test_a_change_a_person_already_approved_is_left_to_that_person(store, kernel):
+    merchant = EngineMerchant(store, kernel)
+    change = await _restock(merchant, _session(store))
+    merchant.approve(change.change_id, PERSON)
+
+    result = await Autopilot(store, merchant, _policy(), None, HostMetrics()).run_once()
+
+    assert [d["decision"] for d in result.decisions] == ["held"]
+    assert "person" in result.decisions[0]["reason"]
+    assert store.approvals.record_for(change.change_id)["approved_by"] == PERSON
+    assert await _status(store, change.change_id) is ChangeStatus.STAGED

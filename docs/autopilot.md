@@ -35,12 +35,20 @@ ICOMMERCE_AUTOPILOT_FILE=examples/autopilot.example.json python scripts/run_demo
 | `enabled` | `false` is the same as having no file. |
 | `brief` | The standing instruction the agent is given at the start of each run. |
 | `interval_minutes` | How often a run starts by itself. `0` (the default) means only when someone presses "Run now". Otherwise at least 5. |
-| `daily_limit` | The most changes the autopilot may apply in any 24 hours. Default 20. |
+| `daily_limit` | The most changes the autopilot may apply in any 24 hours. Default 20. It counts changes, and one change can cover several products. |
 | `max_open_changes` | When this many of its proposals are waiting for a person, the agent stops proposing until some are dealt with. Default 10. |
 | `rules.inventory_action.max_units` | The most units one restock may add to one product. |
 | `rules.price_update.max_change_pct` | The largest price move, as a percentage of the current price. |
 | `rules.price_update.allow_increase` | Whether a price rise can be applied without a person. Default `false`. |
 | `rules.listing_update.fields` | The listing fields that may be edited: any of `description`, `image_url`, `category`, `brand`, `labels`. |
+
+**Each product is changed at most once in 24 hours per kind of change.** The limits
+above are per proposal, and a limit on one proposal is no limit if the agent can split a
+restock across twenty proposals or cut a price again on every run. So after the
+autopilot restocks a product, a second restock of that product waits until a day has
+passed (or for a person); likewise for its price and its listing. `max_units` and
+`max_change_pct` are therefore also the most the autopilot can do to one product in a
+day.
 
 A kind of change with no rule is never applied without a person. The file is read once,
 when the host starts, and checked strictly: an unknown key, or a limit above the one
@@ -79,7 +87,9 @@ Changes the autopilot applied carry `service:autopilot` as the approver and as
 
 Press **Pause** in the portal, or `POST /merchant/autopilot/pause`. The pause is stored,
 so it survives a restart, and it stops both the schedule and "Run now" until someone
-resumes it.
+resumes it. A run already in progress applies nothing further once the pause is
+recorded: the pause is read again before every change. A change being written at that
+instant completes.
 
 The autopilot also pauses itself when applying a change fails unexpectedly or leaves a
 change part-applied. That change then needs the usual reconciliation, and a person must
@@ -99,6 +109,13 @@ change again.
 In demo authentication every merchant session may use all four. Without a policy file
 all four answer 404. Decisions are counted in `icommerce_autopilot_decisions_total`.
 
+An agent turn that runs longer than ten minutes is stopped; the run records that and
+still decides what was staged.
+
+Nobody can sign in as the autopilot. In JWT mode a token whose subject starts with
+`service:` is refused a merchant session. If a person approves one of the autopilot's
+proposals themselves, the autopilot leaves that change to them.
+
 ## Known limits
 
 - **The agent step has not been run against a live model in this repository's own
@@ -106,7 +123,12 @@ all four answer 404. Decisions are counted in `icommerce_autopilot_decisions_tot
   the agent's turn is tested with a scripted model. Run it against your model with a
   narrow policy before trusting it with a wide one.
 - **One schedule per host process.** With several processes the brief may run more than
-  once per interval. A change cannot be applied twice.
+  once per interval, and the daily limit and the once-a-day rule can each be exceeded by
+  one change per extra process. A change cannot be applied twice.
+- **A run starts when the host starts**, then every interval. A host that restarts often
+  runs more often than `interval_minutes`; the daily limit still applies.
+- **A host stopped while it is writing a change** can leave that change part-applied.
+  The next run finds it, pauses, and it needs the usual reconciliation.
 - **No model, no proposals.** Without `ANTHROPIC_API_KEY` the agent step is skipped and
   the run says so.
 - The decision record needs control schema version 4, a forward-only migration: an

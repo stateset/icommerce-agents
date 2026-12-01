@@ -48,6 +48,9 @@ logger = logging.getLogger(__name__)
 
 DAY_SECONDS = 86400
 DAILY_LIMIT = "daily limit"
+# The longest one agent turn may take. A model stream that never ends would otherwise
+# hold the run, and with it every later run, for good.
+AGENT_TURN_SECONDS = 600.0
 
 
 class TurnAgent(Protocol):
@@ -103,6 +106,7 @@ class Autopilot:
         metrics: HostMetrics,
         *,
         interval_seconds: float | None = None,
+        agent_timeout_seconds: float = AGENT_TURN_SECONDS,
     ) -> None:
         self.store = store
         self.merchant = merchant
@@ -116,6 +120,7 @@ class Autopilot:
             if interval_seconds is not None
             else (policy.interval_minutes * 60 if policy is not None else 0)
         )
+        self.agent_timeout_seconds = agent_timeout_seconds
         self._running = asyncio.Lock()
 
     @property
@@ -165,7 +170,9 @@ class Autopilot:
             return RunResult(run_id=run_id, status="busy", note="a run is already in progress")
         async with self._running:
             agent, note = await self._agent_step(run_id, self.policy)
-            decisions = await self._policy_step(run_id, self.policy)
+            decisions, stopped = await self._policy_step(run_id, self.policy)
+            if stopped:
+                note = f"{note}; {stopped}"
             self.ledger.note_run(run_id, note)
             return RunResult(
                 run_id=run_id, status="ran", agent=agent, note=note, decisions=decisions
@@ -209,8 +216,14 @@ class Autopilot:
         try:
             agent = self.agent_factory(OwnChangesOnly(self.merchant))
             messages: list[dict[str, Any]] = [{"role": "user", "content": policy.brief}]
-            async for _ in agent.stream_turn(messages, session, state):
-                pass
+            async with asyncio.timeout(self.agent_timeout_seconds):
+                async for _ in agent.stream_turn(messages, session, state):
+                    pass
+        except TimeoutError:
+            logger.error("autopilot agent turn timed out run_id=%s", run_id)
+            return "failed", (
+                f"agent turn timed out after {self.agent_timeout_seconds:g} seconds and was stopped"
+            )
         except Exception as error:
             logger.exception("autopilot agent turn failed run_id=%s", run_id)
             return "failed", f"agent turn failed: {type(error).__name__}: {error}"
@@ -228,26 +241,52 @@ class Autopilot:
             and not latest["reason"].startswith(DAILY_LIMIT)
         )
 
-    async def _policy_step(self, run_id: str, policy: AutopilotPolicy) -> list[dict[str, Any]]:
+    async def _changed_today(self) -> set[tuple[str, str]]:
+        """``(kind, product)`` for everything the autopilot applied in the last day."""
+        changed: set[tuple[str, str]] = set()
+        for change_id in self.ledger.applied_change_ids_since(DAY_SECONDS):
+            change = await staging.load(self.store, change_id)
+            if change is not None:
+                changed.update((change.kind.value, item.target) for item in change.items)
+        return changed
+
+    async def _policy_step(
+        self, run_id: str, policy: AutopilotPolicy
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Decide every change the autopilot staged. Returns the decisions and, when
+        the step stopped early, why."""
         decisions: list[dict[str, Any]] = []
         digest = policy.digest
 
         def decide(change: StagedChange, decision: Decision, reason: str) -> None:
-            self.ledger.record(
-                run_id, change.change_id, change.kind.value, decision, reason, digest
-            )
+            kind = change.kind.value
+            self.ledger.record(run_id, change.change_id, kind, decision, reason, digest)
             self.metrics.autopilot(decision)
             decisions.append(
                 {
                     "change_id": change.change_id,
-                    "kind": change.kind.value,
+                    "kind": kind,
                     "summary": change.summary,
                     "decision": decision,
                     "reason": reason,
                 }
             )
 
+        def wait(change: StagedChange, reason: str) -> None:
+            """Hold for now, to be looked at again on a later run. Said once."""
+            history = self.ledger.decided(change.change_id)
+            if not (history and history[0]["reason"].startswith(DAILY_LIMIT)):
+                decide(change, "held", reason)
+
+        # A limit on one proposal is no limit if the agent can split a change across
+        # proposals or repeat it every run, so each product is changed at most once a
+        # day per kind of change.
+        changed = await self._changed_today()
         for change in await self._own_staged():
+            # Read again before every apply: a pause pressed while the agent was
+            # working, or while an earlier change was applied, stops the rest.
+            if self.ledger.state()["paused"]:
+                return decisions, "stopped: paused during the run"
             if self._settled(change.change_id, digest):
                 continue
             known = await self._with_inventory(change)
@@ -255,22 +294,32 @@ class Autopilot:
             if not verdict.allowed:
                 decide(change, "held", verdict.reason)
                 continue
+            approval = self.store.approvals.record_for(change.change_id)
+            if approval is not None and approval["approved_by"] != AUTOPILOT_PRINCIPAL:
+                # Theirs to apply; taking it over would also rewrite who approved it.
+                decide(change, "held", "a person has approved this change; applying it is theirs")
+                continue
+            kind = change.kind.value
+            repeat = next(
+                (item.target for item in change.items if (kind, item.target) in changed), None
+            )
+            if repeat is not None:
+                wait(
+                    change,
+                    f"{DAILY_LIMIT}: {repeat} was already changed by the autopilot "
+                    "in the last 24 hours",
+                )
+                continue
             if self.ledger.applied_since(DAY_SECONDS) >= policy.daily_limit:
-                history = self.ledger.decided(change.change_id)
-                already = history and history[0]["reason"].startswith(DAILY_LIMIT)
-                if not already:  # say it once, not on every run
-                    decide(
-                        change,
-                        "held",
-                        f"{DAILY_LIMIT} of {policy.daily_limit} applied changes reached",
-                    )
+                wait(change, f"{DAILY_LIMIT} of {policy.daily_limit} applied changes reached")
                 continue
             trouble = await self._approve_and_apply(change, decide)
             if trouble is not None:
                 self.ledger.pause(trouble, AUTOPILOT_PRINCIPAL)
                 logger.error("autopilot paused itself run_id=%s reason=%s", run_id, trouble)
-                break
-        return decisions
+                return decisions, "stopped: the autopilot paused itself"
+            changed.update((kind, item.target) for item in change.items)
+        return decisions, None
 
     async def _with_inventory(self, change: StagedChange) -> set[str]:
         """The change's targets that already have an inventory record."""
@@ -298,6 +347,9 @@ class Autopilot:
             # Refused before anything was written: a stale value, a change another
             # process is applying, a guardrail. Routine; a person can pick it up.
             decide(change, "failed", str(error))
+            # The approval was recorded and never used. Withdraw it, so nothing else
+            # acting as the autopilot can spend it later.
+            self.store.approvals.revoke(change.change_id, AUTOPILOT_PRINCIPAL)
             return self._needs_reconciliation(change)
         except Exception as error:
             reason = f"{type(error).__name__}: {error}"
