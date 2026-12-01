@@ -17,12 +17,16 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from merchant_agent.types import ChangeItem, ChangeKind, StagedChange
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+if TYPE_CHECKING:
+    from engine_backend.store import EngineStore
 
 AUTOPILOT_FILE_ENV = "ICOMMERCE_AUTOPILOT_FILE"
 # Stamped as `created_by` on what the agent staged during a run and as `applied_by`
@@ -225,3 +229,133 @@ def evaluate(
         if problem is not None:
             return _hold(problem)
     return Verdict(True, "inside the policy")
+
+
+# -- The record ------------------------------------------------------------------------
+
+Decision = Literal["applied", "held", "failed"]
+
+_NO_STATE: dict[str, Any] = {
+    "paused": False,
+    "paused_reason": None,
+    "paused_by": None,
+    "updated_at": None,
+    "last_run_id": None,
+    "last_run_at": None,
+    "last_run_note": None,
+}
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+class AutopilotLedger:
+    """Every decision the autopilot made, and its pause switch, in the control database
+    (schema version 4). The decisions are append-only."""
+
+    def __init__(self, store: EngineStore) -> None:
+        self.store = store
+
+    def record(
+        self,
+        run_id: str,
+        change_id: str,
+        kind: str,
+        decision: Decision,
+        reason: str,
+        policy_digest: str,
+    ) -> None:
+        connection = self.store._control_connection()
+        try:
+            with connection:
+                connection.execute(
+                    "INSERT INTO icommerce_autopilot_decisions (store_id, run_id, change_id, "
+                    "kind, decision, reason, policy_digest, decided_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        self.store.store_id,
+                        run_id,
+                        change_id,
+                        kind,
+                        decision,
+                        reason[:500],
+                        policy_digest,
+                        _now(),
+                    ),
+                )
+        finally:
+            connection.close()
+
+    def _rows(self, sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+        connection = self.store._control_connection()
+        try:
+            return [dict(row) for row in connection.execute(sql, params).fetchall()]
+        finally:
+            connection.close()
+
+    def applied_since(self, seconds: int) -> int:
+        """How many changes the autopilot applied in the last ``seconds``."""
+        since = (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+        rows = self._rows(
+            "SELECT count(*) AS applied FROM icommerce_autopilot_decisions "
+            "WHERE store_id = ? AND decision = 'applied' AND decided_at > ?",
+            (self.store.store_id, since),
+        )
+        return int(rows[0]["applied"])
+
+    def decided(self, change_id: str) -> list[dict[str, Any]]:
+        return self._rows(
+            "SELECT * FROM icommerce_autopilot_decisions WHERE store_id = ? AND change_id = ? "
+            "ORDER BY decision_id DESC",
+            (self.store.store_id, change_id),
+        )
+
+    def recent(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self._rows(
+            "SELECT * FROM icommerce_autopilot_decisions WHERE store_id = ? "
+            "ORDER BY decision_id DESC LIMIT ?",
+            (self.store.store_id, limit),
+        )
+
+    def state(self) -> dict[str, Any]:
+        rows = self._rows(
+            "SELECT paused, paused_reason, paused_by, updated_at, last_run_id, last_run_at, "
+            "last_run_note FROM icommerce_autopilot_state WHERE store_id = ?",
+            (self.store.store_id,),
+        )
+        if not rows:
+            return dict(_NO_STATE)
+        return rows[0] | {"paused": bool(rows[0]["paused"])}
+
+    def _upsert(self, assignments: str, params: tuple[Any, ...]) -> None:
+        connection = self.store._control_connection()
+        try:
+            with connection:
+                connection.execute(
+                    "INSERT OR IGNORE INTO icommerce_autopilot_state (store_id, updated_at) "
+                    "VALUES (?, ?)",
+                    (self.store.store_id, _now()),
+                )
+                connection.execute(
+                    f"UPDATE icommerce_autopilot_state SET {assignments} WHERE store_id = ?",
+                    (*params, self.store.store_id),
+                )
+        finally:
+            connection.close()
+
+    def pause(self, reason: str, by: str) -> None:
+        self._upsert(
+            "paused = 1, paused_reason = ?, paused_by = ?, updated_at = ?",
+            (reason[:500], by, _now()),
+        )
+
+    def resume(self, by: str) -> None:
+        self._upsert(
+            "paused = 0, paused_reason = NULL, paused_by = ?, updated_at = ?", (by, _now())
+        )
+
+    def note_run(self, run_id: str, note: str) -> None:
+        self._upsert(
+            "last_run_id = ?, last_run_at = ?, last_run_note = ?", (run_id, _now(), note[:500])
+        )

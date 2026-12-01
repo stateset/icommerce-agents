@@ -134,6 +134,7 @@ def test_legacy_approval_ledger_is_upgraded_without_losing_records(tmp_path):
         (1, "baseline-v0.9-control-plane"),
         (2, "stablecoin-refund-ledger"),
         (3, "card-payment-ledger"),
+        (4, "autopilot-ledger"),
     ]
 
 
@@ -179,7 +180,7 @@ def test_control_schema_upgrades_version_one_with_refund_ledger(tmp_path):
         "WHERE type = 'table' AND name = 'icommerce_stablecoin_refunds'"
     ).fetchone()
     connection.close()
-    assert version == 3
+    assert version == 4
     assert refund_table == ("icommerce_stablecoin_refunds",)
 
 
