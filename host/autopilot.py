@@ -171,6 +171,18 @@ class Autopilot:
                 run_id=run_id, status="ran", agent=agent, note=note, decisions=decisions
             )
 
+    async def run_forever(self) -> None:
+        """The schedule: a run, then the interval, for as long as the host is up. A run
+        that raises is logged and the schedule carries on."""
+        while True:
+            try:
+                await self.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("autopilot run failed; the schedule continues")
+            await asyncio.sleep(self.interval_seconds)
+
     async def _own_staged(self) -> list[StagedChange]:
         changes = await staging.pending(self.store)
         own = [change for change in changes if change.created_by == AUTOPILOT_PRINCIPAL]

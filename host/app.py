@@ -22,11 +22,15 @@ request bodies in ``host.schemas``, and every environment knob in ``host.setting
 
 from __future__ import annotations
 
+import asyncio
+import os
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
+from merchant_agent.config import MerchantAgentConfig
 from merchant_agent.types import ChangeStatus, MerchantSessionContext, MerchantSessionState
 from merchant_agent_runtime import MerchantAgent
 from shopping_agent.types import ShoppingSessionState
@@ -34,6 +38,7 @@ from shopping_agent_runtime import ShoppingAgent
 
 from engine_backend import SKILLS_DIR
 from engine_backend.agent_config import merchant_agent_config, shopping_agent_config
+from engine_backend.autopilot import AUTOPILOT_FILE_ENV, AutopilotPolicy, load_policy
 from engine_backend.cards import CardConfig, CardPayments, CardProvider
 from engine_backend.kernel import KernelClient
 from engine_backend.merchant import EngineMerchant
@@ -50,6 +55,7 @@ from engine_backend.storefront import EngineStorefront
 
 from .anthropic_client import build_anthropic_client
 from .auth import AuthConfig, Authenticator
+from .autopilot import AgentFactory, Autopilot
 from .context import HostContext, _with_change_evidence
 from .metrics import HostMetrics
 from .middleware import install_middleware
@@ -58,6 +64,12 @@ from .sessions import SessionRegistry
 from .settings import HostSettings
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+
+
+async def _cancel(task: asyncio.Task[None]) -> None:
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
 
 
 def create_app(
@@ -70,6 +82,9 @@ def create_app(
     stablecoin_refund_provider: RefundProvider | None = None,
     card_config: CardConfig | None = None,
     card_provider: CardProvider | None = None,
+    autopilot_policy: AutopilotPolicy | None = None,
+    autopilot_agent_factory: AgentFactory | None = None,
+    autopilot_interval_seconds: float | None = None,
 ) -> FastAPI:
     """Build one deployment: one engine store (seeded), both backends, one kernel
     client bound to the host-owned policy and principal files, and both agents."""
@@ -85,6 +100,15 @@ def create_app(
 
     # Read before the store is opened, so a bad store file leaves no database behind.
     store_file = configured_store_file()
+    if autopilot_policy is None:
+        # The limits a policy may not exceed are the ones the backend enforces on every
+        # staged change (`EngineMerchant.config`).
+        limits = MerchantAgentConfig()
+        autopilot_policy = load_policy(
+            os.getenv(AUTOPILOT_FILE_ENV),
+            max_price_delta_pct=limits.max_price_delta_pct,
+            max_restock_quantity=limits.max_restock_quantity,
+        )
     store = EngineStore(db_path)
     store.cleanup_expired_sessions()
     seed_store(store.commerce, store_file)
@@ -121,6 +145,24 @@ def create_app(
         MerchantSessionState, store, "merchant", settings.chat_lease_seconds
     )
     metrics = HostMetrics()
+    if autopilot_agent_factory is None and anthropic_client is not None:
+
+        def autopilot_agent_factory(backend: Any) -> MerchantAgent:
+            return MerchantAgent(
+                backend=backend,
+                skills_dir=SKILLS_DIR("merchant"),
+                config=merchant_agent_config(),
+                client=anthropic_client,
+            )
+
+    autopilot = Autopilot(
+        store,
+        merchant,
+        autopilot_policy,
+        autopilot_agent_factory,
+        metrics,
+        interval_seconds=autopilot_interval_seconds,
+    )
     ctx = HostContext(
         settings=settings,
         store=store,
@@ -138,6 +180,7 @@ def create_app(
         shopping_sessions=shopping_sessions,
         merchant_sessions=merchant_sessions,
         metrics=metrics,
+        autopilot=autopilot,
     )
 
     @asynccontextmanager
@@ -149,6 +192,9 @@ def create_app(
                 cleanup.push_async_callback(anthropic_client.close)
             cleanup.push_async_callback(stablecoin_payments.aclose)
             cleanup.push_async_callback(card_payments.aclose)
+            if autopilot.enabled and autopilot.interval_seconds > 0:
+                ctx.autopilot_task = asyncio.create_task(autopilot.run_forever())
+                cleanup.push_async_callback(_cancel, ctx.autopilot_task)
             yield
 
     app = FastAPI(title="StateSet iCommerce agents host", lifespan=lifespan)
