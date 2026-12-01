@@ -5,6 +5,8 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-30
+
 ### Added
 
 - **Autopilot.** With a policy file (`ICOMMERCE_AUTOPILOT_FILE`) the merchant agent runs
@@ -320,7 +322,8 @@ the authoritative commit-level record; notable operator-visible changes are list
 - Authenticated same-origin web BFFs, Prometheus metrics, online backups, and hardened
   production configuration validation.
 
-[Unreleased]: https://github.com/stateset/icommerce-agents/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/stateset/icommerce-agents/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/stateset/icommerce-agents/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/stateset/icommerce-agents/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/stateset/icommerce-agents/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/stateset/icommerce-agents/compare/v0.13.0...v0.14.0
