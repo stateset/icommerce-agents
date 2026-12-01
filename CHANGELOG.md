@@ -5,6 +5,18 @@ the authoritative commit-level record; notable operator-visible changes are list
 
 ## [Unreleased]
 
+### Added
+
+- **Autopilot.** With a policy file (`ICOMMERCE_AUTOPILOT_FILE`) the merchant agent runs
+  on a schedule, and changes it stages that fall inside the brand's policy are approved
+  and applied without a person: restocks up to a unit limit, price moves up to a
+  percentage, edits to named listing fields. Everything else waits for a person as
+  before. Off by default, with a pause switch that survives restarts, a daily limit and
+  a record of every decision, shown in the portal. Promotions, campaigns and anything
+  that moves money are never automatic. `docs/autopilot.md`.
+- Control schema version 4 adds the autopilot's decision record. It is a forward-only
+  migration; a v0.15 host refuses a database that has it.
+
 ## [0.15.1] - 2026-11-30
 
 ### Security

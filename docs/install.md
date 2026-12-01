@@ -88,6 +88,11 @@ export ICOMMERCE_STALE_APPLY_SECONDS=900
 export ICOMMERCE_CART_HOLD_SECONDS=1800
 ```
 
+To let the merchant agent run unattended inside limits you set, also point
+`ICOMMERCE_AUTOPILOT_FILE` at a policy file. It is off without one; an invalid file
+stops the host from starting. Running, pausing and resuming it need role
+`merchant_admin` or scope `autopilot:manage`. See [autopilot](autopilot.md).
+
 `ICOMMERCE_ENVIRONMENT=production` is a fail-closed startup contract. The host refuses
 to start with demo identity, an in-memory database, HS256 authentication, missing
 metrics authentication, no browser origins, or any browser origin that is not a clean
