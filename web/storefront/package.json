@@ -18,7 +18,7 @@
     "web-shared": "file:../../vendor/commerce-agents/examples/web-shared"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.11",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "typescript": "^7.0.2"
